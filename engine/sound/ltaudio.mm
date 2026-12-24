@@ -6,7 +6,11 @@
 //
 // ----------------------------------------------------------------------- //
 
+#include <TargetConditionals.h>
 #import <AudioToolbox/AudioToolbox.h>
+#if TARGET_OS_IPHONE
+#import <AVFAudio/AVFAudio.h>
+#endif
 
 #include "ltaudio.h"
 #include "ltmixer.h"
@@ -75,7 +79,13 @@ bool LTAudio_Start(CLTMixer* pMixer)
     AudioComponentDescription desc;
     memset(&desc, 0, sizeof(desc));
     desc.componentType         = kAudioUnitType_Output;
+#if TARGET_OS_IPHONE
+    // The app's audio session (the ring switch, other apps' music) is set up by
+    // the app before the game starts; RemoteIO plays into it.
+    desc.componentSubType      = kAudioUnitSubType_RemoteIO;
+#else
     desc.componentSubType      = kAudioUnitSubType_DefaultOutput;
+#endif
     desc.componentManufacturer = kAudioUnitManufacturer_Apple;
 
     AudioComponent comp = AudioComponentFindNext(0, &desc);
@@ -119,6 +129,20 @@ bool LTAudio_Start(CLTMixer* pMixer)
     g_bRunning = true;
     return true;
 }
+
+
+#if TARGET_OS_IPHONE
+void LTAudio_SetPaused(bool bPaused)
+{
+    if (!g_bRunning) return;
+    if (bPaused) { AudioOutputUnitStop(g_Unit); return; }
+    // ⚠️ A phone call or another app's sound ends the session; it has to be
+    // made active again or the unit starts and nothing is heard.
+    @autoreleasepool { [[AVAudioSession sharedInstance] setActive:YES error:nil]; }
+    const OSStatus rc = AudioOutputUnitStart(g_Unit);
+    if (rc != noErr) { fprintf(stderr, "[SOUND] the output unit would not start again (%d)\n", (int)rc); }
+}
+#endif
 
 
 void LTAudio_Stop()

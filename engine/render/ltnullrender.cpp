@@ -158,6 +158,14 @@ static bool LTScreen_Wanted(uint32* pW, uint32* pH)
     // LT_SCREEN still wins, exactly.
     if (!getenv("LT_SCREEN") && LTComp_Wanted())
     {
+        // LT_LINES=<n> -- another height than 768, still the screen's shape.
+        // The interface's pictures have a fixed size in these pixels, so fewer
+        // lines make text and HUD larger: a phone needs that (iOS app).
+        if (const char* p = getenv("LT_LINES"))
+        {
+            const int n = atoi(p);
+            if (n >= 480 && n <= 2160) h = n;
+        }
         // ⚠️ THE WINDOW'S SHAPE ONCE THERE IS ONE, the screen's before. A mode
         // the game sets later -- Options > Display > Apply, which then calls
         // its own ScreenDimsChanged -- so re-lays the HUD out to whatever the
@@ -270,6 +278,7 @@ bool CLTNullRender::SetMode(const RMode* pMode)
                 printf("[LTRENDER] the game asked for %ux%u; using %ux%u (%s)\n",
                        want.m_Width, want.m_Height, w, h,
                        getenv("LT_SCREEN") ? "LT_SCREEN"
+                       : getenv("LT_LINES") && LTComp_Wanted() ? "the compositor: LT_LINES, the window's shape"
                        : LTComp_Wanted() ? "the compositor: 768 lines, the window's shape"
                        : "default");
                 fflush(stdout);

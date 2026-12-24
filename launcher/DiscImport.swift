@@ -134,7 +134,11 @@ enum DiskImage {
         let v = volumes(info)
         guard !v.isEmpty else {
             if let d = device { detach(d) }
+#if os(macOS)
             throw ImportError("macOS cannot open \(url.lastPathComponent). Convert it to an ISO image, or choose the mounted disc or a folder its files were copied to.")
+#else
+            throw ImportError("\(url.lastPathComponent) cannot be read here. Choose an image of the Mac disc, or a folder the game's files were copied to.")
+#endif
         }
         return (device, v)
     }
@@ -155,6 +159,7 @@ enum DiskImage {
 
     /// nil when hdiutil failed; an empty dictionary when it had nothing to say.
     private static func run(_ args: [String]) -> [String: Any]? {
+#if os(macOS)
         let p = Process(), out = Pipe()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         p.arguments = args
@@ -166,6 +171,9 @@ enum DiskImage {
         p.waitUntilExit()
         guard p.terminationStatus == 0 else { return nil }
         return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] ?? [:]
+#else
+        return nil      // no hdiutil: only what HFSVolume and ViseArchive read themselves
+#endif
     }
 }
 

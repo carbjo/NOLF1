@@ -61,6 +61,31 @@ On the command line: `NOLF1.app/Contents/MacOS/NOLF1 --import <folder> <disc or 
 Settings are kept in `~/Library/Application Support/NOLF1`, logs in
 `~/Library/Logs/NOLF1`.
 
+## iPhone and iPad (experimental)
+
+The scheme `NOLF1 iOS` builds the same game as an iOS app (iOS 16 or later).
+Choose your team under Signing & Capabilities and run it on a device or in the
+simulator. **Import Game…** takes an image of the Mac disc or an installed game
+folder from the Files app. So far the app has only been tested in the simulator.
+
+The controls are the touch overlay of PocketShaver (`ios/Overlay`):
+
+- In play: a movement stick, a weapon wheel and buttons; drag anywhere else to
+  look around. While one finger looks, a second one on the free part of the
+  screen fires. Dragging on **Fire** aims while shooting. Crouch, run and
+  objectives stay on after a tap, and last as long as the finger when held.
+- In menus a tap is a click. Drag a finger to move the pointer, which keeps a
+  distance so that your thumb does not cover it; a second finger clicks, and a
+  quick swipe with it changes the distance (above, far above, beside or
+  diagonally above). The buttons at the side go back, open the keyboard and open
+  the settings; a cutscene has a **Skip** button instead.
+- **Two-finger steering** in the settings turns the second finger off.
+- Two layouts are included, "Drag to look" and "Two sticks". Swipe left or right
+  with three fingers to switch, down to edit, up to hide the buttons. **Edit
+  Buttons…** in the settings does the same without the swipe.
+
+Leaving the app pauses the game. Choosing Quit in the game closes the app.
+
 ## Legal
 
 No One Lives Forever, The Operative and their associated logos are trademarks

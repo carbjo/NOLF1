@@ -30,6 +30,10 @@ struct LTDMClipStream;
 // must outlive the device. Safe to call twice.
 bool LTAudio_Start(CLTMixer* pMixer);
 void LTAudio_Stop();
+
+// iOS only: silent while the app is not in front, and running again after --
+// also after a phone call took the audio session away.
+void LTAudio_SetPaused(bool bPaused);
 bool LTAudio_Running();
 
 // Why the device did not start. Null when there is nothing to say.

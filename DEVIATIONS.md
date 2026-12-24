@@ -5,7 +5,7 @@ DLL from the NOLF 1 v1.003 mod SDK) and runs it on a **new engine** behind
 LithTech 2's own interface. The goal is to stay as close to the original as
 possible. This file lists every place where it does not, in two parts:
 
-1. **Behaviour differences** (E-001 to E-018): where the game looks or plays
+1. **Behaviour differences** (E-001 to E-019): where the game looks or plays
    differently from the Windows version. Most of them are in the engine. Only
    three change the game's own source code (E-002, E-013, E-014). Where it
    makes sense, an environment variable switches back to the original behaviour.
@@ -20,6 +20,15 @@ changes, so `grep -rn 'PORT-BEHAVIOUR' NOLF/` finds exactly those.
 ---
 
 ## Part 1 — Behaviour differences
+
+### E-019 — iOS: touch controls
+On iPhone and iPad the game is played with an on-screen overlay. It sends the
+game's own commands, keys and mouse movement, so the game does not know about
+it. The engine tells the overlay whether the player is in a menu, in play or in
+a cutscene. For the last one, `CInterfaceMgr::UpdateLetterBox` reports the
+letterbox to the app: one line, compiled for iOS only, that does not change what
+is drawn. Coming back from another app opens the game's menu.
+File: `NOLF/ClientShellDLL/InterfaceMgr.cpp`.
 
 ### E-018 — the Mac release's data: recorded music, no motifs
 The Mac release has no DirectMusic data. Each music segment is a recording (MP3)

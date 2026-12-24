@@ -397,13 +397,28 @@ namespace
         // ⚠️ The key is spelled "Button N", not "##N" -- a different syntax in
         // the same command, which is why this parses past the word rather than
         // calling atoi on the whole string.
+        //
+        // ⚠️ THE MAC RELEASE'S CONFIG NAMES THEM: "Left Button", "Right
+        // Button", "Middle Button", and the wheel's notches as two triggers,
+        // "WheelUp" and "WheelDown". None has a digit, so with that disc's
+        // data no mouse button did anything -- Fire included.
         if (sDev == "mouse")
         {
+            const std::string sKey = Lower(key);
+            if (sKey == "wheelup" || sKey == "wheeldown")
+            {
+                g_bWheelEver = true;
+                (sKey == "wheelup" ? g_WheelFwd : g_WheelBack) = nCmd;
+                return;
+            }
+
             const char* p = key;
             while (*p && (*p < '0' || *p > '9')) ++p;   // skip "Button "
-            if (!*p) return;
 
-            const int nButton = atoi(p);
+            const int nButton = (sKey == "left button")   ? 0
+                              : (sKey == "right button")  ? 1
+                              : (sKey == "middle button") ? 2
+                              : *p ? atoi(p) : -1;
             if (nButton < 0 || nButton > 7) return;
 
             g_ButtonEver.insert(nButton);

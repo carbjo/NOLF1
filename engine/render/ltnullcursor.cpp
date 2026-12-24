@@ -8,6 +8,7 @@
 //
 // ----------------------------------------------------------------------- //
 
+#include <TargetConditionals.h>
 #include "windows.h"
 #include "lithtech.h"
 
@@ -110,7 +111,13 @@ LTRESULT CLTNullCursor::SetCursorMode(CursorMode cMode)
     // for one build -- hides the pointer over the dialogue window and makes the
     // cutscene impossible to advance. Driving capture from the game's own
     // request means the two can never disagree.
+    //
+    // ⚠️ NOT ON iOS: with the software cursor the game says CM_None in menus as
+    // well. The Mac can live with that (the menu's own cursor runs on deltas);
+    // the touch controls cannot, so the host reads "CursorCenter" instead.
+#if !TARGET_OS_IPHONE
     LTWindow_SetMouseLook(cMode == CM_None);
+#endif
     return LT_OK;
 }
 

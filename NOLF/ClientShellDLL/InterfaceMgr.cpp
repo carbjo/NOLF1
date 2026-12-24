@@ -26,6 +26,11 @@
 #include "GameButes.h"
 #include "FolderPerformance.h"
 
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include "ltwindow_ios.h"	// PORT: the touch overlay steps aside in a cinematic
+#endif
+
 // TESTING DYNAMIC LIGHT IN INTERFACE
 /*
 #include "FXButeMgr.h"
@@ -4670,6 +4675,10 @@ void CInterfaceMgr::UpdateScreenFade()
 void CInterfaceMgr::UpdateLetterBox()
 {
 	LTBOOL bOn = (m_bLetterBox || g_vtLetterBox.GetFloat());
+
+#if TARGET_OS_IPHONE
+	LTWindow_SetCinematic(m_bLetterBox != LTFALSE);	// PORT: iOS only, drawing is unchanged
+#endif
 
 	LTFLOAT fTime = g_pLTClient->GetTime();
 

@@ -13,12 +13,19 @@
 		2E1C05D3F6A40116E42CF46B /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 67FD5AA3EF4C9D7CE30A767A /* Cocoa.framework */; };
 		2FA548333085967D00999826 /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2FA548323085967D00999826 /* Images.xcassets */; };
 		2FD2A1EF30B2479D000F55E7 /* Colors.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2FD2A1EE30B2479D000F55E7 /* Colors.xcassets */; };
+		3842C4F80A62E42C9CF95E17 /* AVFAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 92C4D2339FF51510FBC1386A /* AVFAudio.framework */; };
 		56104E5FAFB56ED77080F5FF /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8AF5C1122BFF2E64F52BE687 /* QuartzCore.framework */; };
+		570967CB442032CF536B8769 /* libnolfobject.dylib in Embed Game */ = {isa = PBXBuildFile; fileRef = 0349ABFBFD7CC065F95E0CC3 /* libnolfobject.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		750F0A84DA59D9B196C6B522 /* libnolfobject.dylib in Embed Game */ = {isa = PBXBuildFile; fileRef = 0349ABFBFD7CC065F95E0CC3 /* libnolfobject.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		76F21D7950A364FA90FBA6CA /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0226477C15C69B85D9A27C6 /* Metal.framework */; };
+		8E73EC0E53E206E5025B72A9 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0226477C15C69B85D9A27C6 /* Metal.framework */; };
+		A0E473CBA772037FC0A575A6 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8AF5C1122BFF2E64F52BE687 /* QuartzCore.framework */; };
+		AC73F4146E1D9BF07CE269E9 /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C5CBBC427F8B9AAF6A3E8C05 /* CoreFoundation.framework */; };
 		B329ECB358092ADCA5396FE9 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3D7FBC7CFA81222BE19E14C0 /* AudioToolbox.framework */; };
 		BDE27C4381D5C297E63F7584 /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C5CBBC427F8B9AAF6A3E8C05 /* CoreFoundation.framework */; };
+		C255731F4881B23EB43FC0AA /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1950692E331410FDECF97650 /* UIKit.framework */; };
 		D0494144252F263289A9960F /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C5CBBC427F8B9AAF6A3E8C05 /* CoreFoundation.framework */; };
+		FD6E7B52F15BAA887AA56E71 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3D7FBC7CFA81222BE19E14C0 /* AudioToolbox.framework */; };
 		FFAA30F81E6629C0C04C2CD4 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 67FD5AA3EF4C9D7CE30A767A /* Cocoa.framework */; };
 /* End PBXBuildFile section */
 
@@ -37,6 +44,13 @@
 			remoteGlobalIDString = 8D6261D67E55699873A0B202;
 			remoteInfo = nolfobject;
 		};
+		567DA27BA565A35E7602080D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C7C55763DFFB0BD5B525B35C;
+			remoteInfo = nolf1core;
+		};
 		9680F81A99F560DB3C44EBF7 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
@@ -50,6 +64,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = C7C55763DFFB0BD5B525B35C;
 			remoteInfo = nolf1core;
+		};
+		D1C5FAF3E55BE2D6A015CDA0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8D6261D67E55699873A0B202;
+			remoteInfo = nolfobject;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -65,11 +86,23 @@
 			name = "Embed Game";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		ACE60938B34877BE62F7E9D6 /* Embed Game */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				570967CB442032CF536B8769 /* libnolfobject.dylib in Embed Game */,
+			);
+			name = "Embed Game";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0349ABFBFD7CC065F95E0CC3 /* libnolfobject.dylib */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.dylib"; includeInIndex = 0; path = libnolfobject.dylib; sourceTree = BUILT_PRODUCTS_DIR; };
 		1736FF0A2ADF996916ADD3F2 /* nolf1 */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = nolf1; sourceTree = BUILT_PRODUCTS_DIR; };
+		1950692E331410FDECF97650 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		21FFE7C225508CF261CF23F1 /* NOLF1.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NOLF1.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2FA548323085967D00999826 /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Images.xcassets; sourceTree = "<group>"; };
 		2FD2A1EE30B2479D000F55E7 /* Colors.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Colors.xcassets; sourceTree = "<group>"; };
@@ -77,6 +110,8 @@
 		5E3F6A940386AEE8D47C4748 /* libnolf1core.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libnolf1core.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		67FD5AA3EF4C9D7CE30A767A /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = System/Library/Frameworks/Cocoa.framework; sourceTree = SDKROOT; };
 		8AF5C1122BFF2E64F52BE687 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		92C4D2339FF51510FBC1386A /* AVFAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFAudio.framework; path = System/Library/Frameworks/AVFAudio.framework; sourceTree = SDKROOT; };
+		981D4170BC56B196139D5192 /* NOLF.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NOLF.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C5CBBC427F8B9AAF6A3E8C05 /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
 		F0226477C15C69B85D9A27C6 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
@@ -103,6 +138,7 @@
 				model/ltmodeldraw.cpp,
 				platform/ltbindings.cpp,
 				platform/ltinput.cpp,
+				platform/ltwindow_ios.mm,
 				platform/ltwindow.mm,
 				render/lt2d.cpp,
 				render/lt3d.cpp,
@@ -336,6 +372,18 @@
 			);
 			target = 8D6261D67E55699873A0B202 /* nolfobject */;
 		};
+		4B044900427611495D1CDA6B /* Exceptions for "launcher" folder in "NOLF1 iOS" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				ByteSource.swift,
+				DiscImport.swift,
+				GameInstall.swift,
+				HFSVolume.swift,
+				RezArchive.swift,
+				ViseArchive.swift,
+			);
+			target = 55D059A4A722A7AADED9E29C /* NOLF1 iOS */;
+		};
 		789C2252D465E5E0EED642BA /* Exceptions for "LT2" folder in "nolf1core" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -502,6 +550,13 @@
 			);
 			target = C7C55763DFFB0BD5B525B35C /* nolf1core */;
 		};
+		D49CF5E8E48D376C6D76EBDF /* Exceptions for "ios" folder in "NOLF1 iOS" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 55D059A4A722A7AADED9E29C /* NOLF1 iOS */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -520,12 +575,23 @@
 		};
 		86C6A0342689A52A62469693 /* launcher */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4B044900427611495D1CDA6B /* Exceptions for "launcher" folder in "NOLF1 iOS" target */,
+			);
 			path = launcher;
 			sourceTree = "<group>";
 		};
 		9125C0C211D047F008A7269C /* harness */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = harness;
+			sourceTree = "<group>";
+		};
+		A4D7E98FEEB1EFC063E4B5A9 /* ios */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				D49CF5E8E48D376C6D76EBDF /* Exceptions for "ios" folder in "NOLF1 iOS" target */,
+			);
+			path = ios;
 			sourceTree = "<group>";
 		};
 		F07E7013BA4CFF80ED913296 /* engine */ = {
@@ -558,6 +624,19 @@
 				56104E5FAFB56ED77080F5FF /* QuartzCore.framework in Frameworks */,
 				B329ECB358092ADCA5396FE9 /* AudioToolbox.framework in Frameworks */,
 				D0494144252F263289A9960F /* CoreFoundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB7D9739A6A9D059924FD68F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C255731F4881B23EB43FC0AA /* UIKit.framework in Frameworks */,
+				8E73EC0E53E206E5025B72A9 /* Metal.framework in Frameworks */,
+				A0E473CBA772037FC0A575A6 /* QuartzCore.framework in Frameworks */,
+				FD6E7B52F15BAA887AA56E71 /* AudioToolbox.framework in Frameworks */,
+				3842C4F80A62E42C9CF95E17 /* AVFAudio.framework in Frameworks */,
+				AC73F4146E1D9BF07CE269E9 /* CoreFoundation.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -595,6 +674,7 @@
 			children = (
 				2FA548313085964800999826 /* assets */,
 				86C6A0342689A52A62469693 /* launcher */,
+				A4D7E98FEEB1EFC063E4B5A9 /* ios */,
 				462B86ADA2E9E4BBDDD17F29 /* tool */,
 				F07E7013BA4CFF80ED913296 /* engine */,
 				1540F1F808D4612E720D6B90 /* LT2 */,
@@ -621,6 +701,7 @@
 				0349ABFBFD7CC065F95E0CC3 /* libnolfobject.dylib */,
 				21FFE7C225508CF261CF23F1 /* NOLF1.app */,
 				5E3F6A940386AEE8D47C4748 /* libnolf1core.a */,
+				981D4170BC56B196139D5192 /* NOLF.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -633,6 +714,8 @@
 				8AF5C1122BFF2E64F52BE687 /* QuartzCore.framework */,
 				3D7FBC7CFA81222BE19E14C0 /* AudioToolbox.framework */,
 				C5CBBC427F8B9AAF6A3E8C05 /* CoreFoundation.framework */,
+				1950692E331410FDECF97650 /* UIKit.framework */,
+				92C4D2339FF51510FBC1386A /* AVFAudio.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -662,6 +745,31 @@
 			productName = nolf1;
 			productReference = 1736FF0A2ADF996916ADD3F2 /* nolf1 */;
 			productType = "com.apple.product-type.tool";
+		};
+		55D059A4A722A7AADED9E29C /* NOLF1 iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 10E5F79B24FC0778FAEDEDA9 /* Build configuration list for PBXNativeTarget "NOLF1 iOS" */;
+			buildPhases = (
+				273ED7A345867F676182A826 /* Sources */,
+				AB7D9739A6A9D059924FD68F /* Frameworks */,
+				E9B5E8F9617186984B1046F9 /* Resources */,
+				ACE60938B34877BE62F7E9D6 /* Embed Game */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F529F2A430A6161CE70F0557 /* PBXTargetDependency */,
+				C7D4A57C490E62CC7B4120FA /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A4D7E98FEEB1EFC063E4B5A9 /* ios */,
+			);
+			name = "NOLF1 iOS";
+			packageProductDependencies = (
+			);
+			productName = "NOLF1 iOS";
+			productReference = 981D4170BC56B196139D5192 /* NOLF.app */;
+			productType = "com.apple.product-type.application";
 		};
 		8D6261D67E55699873A0B202 /* nolfobject */ = {
 			isa = PBXNativeTarget;
@@ -745,6 +853,9 @@
 					0D13A16574A97FECB61409EF = {
 						CreatedOnToolsVersion = 26.0;
 					};
+					55D059A4A722A7AADED9E29C = {
+						CreatedOnToolsVersion = 27.1;
+					};
 					8D6261D67E55699873A0B202 = {
 						CreatedOnToolsVersion = 26.0;
 					};
@@ -771,6 +882,7 @@
 			projectRoot = "";
 			targets = (
 				F8ADD7DD5C938D0EECC169E4 /* NOLF1Launcher */,
+				55D059A4A722A7AADED9E29C /* NOLF1 iOS */,
 				0D13A16574A97FECB61409EF /* nolf1 */,
 				8D6261D67E55699873A0B202 /* nolfobject */,
 				C7C55763DFFB0BD5B525B35C /* nolf1core */,
@@ -788,10 +900,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E9B5E8F9617186984B1046F9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		0D2730CBF834966C1A563231 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		273ED7A345867F676182A826 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -837,10 +963,20 @@
 			target = C7C55763DFFB0BD5B525B35C /* nolf1core */;
 			targetProxy = 9680F81A99F560DB3C44EBF7 /* PBXContainerItemProxy */;
 		};
+		C7D4A57C490E62CC7B4120FA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 8D6261D67E55699873A0B202 /* nolfobject */;
+			targetProxy = D1C5FAF3E55BE2D6A015CDA0 /* PBXContainerItemProxy */;
+		};
 		E13CA47CB97B3F4934A2EF52 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 8D6261D67E55699873A0B202 /* nolfobject */;
 			targetProxy = 2956A1B4CF4994C1FD949D5F /* PBXContainerItemProxy */;
+		};
+		F529F2A430A6161CE70F0557 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C7C55763DFFB0BD5B525B35C /* nolf1core */;
+			targetProxy = 567DA27BA565A35E7602080D /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -848,16 +984,106 @@
 		097C9ED01A6A957708EFCBA2 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ALLOW_TARGET_PLATFORM_SPECIALIZATION = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphone*]" = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				EXECUTABLE_PREFIX = lib;
+				"LD_DYLIB_INSTALL_NAME[sdk=iphone*]" = "@rpath/libnolfobject.dylib";
 				OTHER_LDFLAGS = (
 					"-undefined",
 					dynamic_lookup,
 				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		1A6AE72B0399FE2E36B0917C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = EJBTKE7CEJ;
+				ENABLE_DEBUG_DYLIB = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/engine/platform";
+				INFOPLIST_FILE = ios/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-force_load",
+					"$(BUILT_PRODUCTS_DIR)/libnolf1core.a",
+					"-Xlinker",
+					"-export_dynamic",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.schonder.nolf.ios;
+				PRODUCT_NAME = NOLF;
+				SDKROOT = iphoneos;
+				STRIP_STYLE = "non-global";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OBJC_BRIDGING_HEADER = "ios/NOLF1iOS-Bridging-Header.h";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "";
+			};
+			name = Release;
+		};
+		2E3386B2CAAAC3E40BEC1F7E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = EJBTKE7CEJ;
+				ENABLE_DEBUG_DYLIB = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/engine/platform";
+				INFOPLIST_FILE = ios/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-force_load",
+					"$(BUILT_PRODUCTS_DIR)/libnolf1core.a",
+					"-Xlinker",
+					"-export_dynamic",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.schonder.nolf.ios;
+				PRODUCT_NAME = NOLF;
+				SDKROOT = iphoneos;
+				STRIP_STYLE = "non-global";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OBJC_BRIDGING_HEADER = "ios/NOLF1iOS-Bridging-Header.h";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "";
 			};
 			name = Debug;
 		};
@@ -895,6 +1121,7 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_GENERATE_DEBUGGING_SYMBOLS = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -947,6 +1174,7 @@
 					"$(SRCROOT)/engine/kernel/math",
 					"$(SRCROOT)/engine/world",
 				);
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				OTHER_CFLAGS = (
 					"-fdeclspec",
@@ -1011,6 +1239,7 @@
 		929A38AC23966B8A4C50854A /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ALLOW_TARGET_PLATFORM_SPECIALIZATION = YES;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = EJBTKE7CEJ;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -1019,8 +1248,11 @@
 				);
 				OTHER_LIBTOOLFLAGS = "-no_warning_for_no_symbols";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -1087,6 +1319,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_GENERATE_DEBUGGING_SYMBOLS = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -1139,6 +1372,7 @@
 					"$(SRCROOT)/engine/kernel/math",
 					"$(SRCROOT)/engine/world",
 				);
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_CFLAGS = (
@@ -1159,16 +1393,22 @@
 		BE0ED6976B1A5A78EF701416 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ALLOW_TARGET_PLATFORM_SPECIALIZATION = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphone*]" = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				EXECUTABLE_PREFIX = lib;
+				"LD_DYLIB_INSTALL_NAME[sdk=iphone*]" = "@rpath/libnolfobject.dylib";
 				OTHER_LDFLAGS = (
 					"-undefined",
 					dynamic_lookup,
 				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -1247,6 +1487,7 @@
 		D2D42D66DD33F27F3F3B1FEE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ALLOW_TARGET_PLATFORM_SPECIALIZATION = YES;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = EJBTKE7CEJ;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -1255,14 +1496,26 @@
 				);
 				OTHER_LIBTOOLFLAGS = "-no_warning_for_no_symbols";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		10E5F79B24FC0778FAEDEDA9 /* Build configuration list for PBXNativeTarget "NOLF1 iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2E3386B2CAAAC3E40BEC1F7E /* Debug */,
+				1A6AE72B0399FE2E36B0917C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		1FAE93E1A062C88175B3EEF8 /* Build configuration list for PBXNativeTarget "nolf1" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

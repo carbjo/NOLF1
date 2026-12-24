@@ -13,6 +13,9 @@
 //
 // ----------------------------------------------------------------------- //
 
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE        // iOS: ltwindow_ios.mm
+
 #include "ltwindow.h"
 #include "ltinput.h"
 
@@ -857,3 +860,5 @@ void LTWindow_Close()
     g_bOpen = false;
     fprintf(stderr, "[LTWINDOW] closed\n");
 }
+
+#endif // !TARGET_OS_IPHONE

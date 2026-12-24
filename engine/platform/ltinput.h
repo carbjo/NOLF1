@@ -69,7 +69,12 @@ struct LTInputEvent
                 // ⚠️ ONE MOUSE-WHEEL NOTCH: m_DY = +1 forward (away from the
                 // user), -1 back. autoexec.cfg binds the wheel ("##z-axis")
                 // to ZoomIn / ZoomOut, which is how a player zooms the scope.
-                kWheel };
+                kWheel,
+
+                // ⚠️ A GAME COMMAND BY ITS NUMBER (m_Code; m_Button = 1 on,
+                // 0 off): the iOS app's on-screen buttons. They say "Reload",
+                // not "R", so they work whatever the player bound to R.
+                kCommand };
 
     int m_Kind;
     int m_X, m_Y;       // mouse: client coordinates, top-down
@@ -89,6 +94,10 @@ struct LTInputEvent
 // a backed-up queue means the frame loop has stalled, and old input is worse
 // than no input.
 void LTInput_Push(const LTInputEvent& ev);
+
+// Turns the view by this many mouse counts, fractions included: a finger moves
+// in fractions of what a mouse calls one. The engine's thread only.
+void LTInput_AddLook(float fDX, float fDY);
 
 // ⚠️ An OBSERVER, not a filter. Set it and every event is shown to the callback
 // as well as being delivered normally; leave it null -- the default -- and the
@@ -155,6 +164,7 @@ void LTCommand_Clear();
 // ILTClient::SetInputState: off, the game sees no command held and no mouse
 // movement (key events still arrive); on, what is still held is on again.
 void LTCommand_SetInputState(bool bOn);
+bool LTCommand_GetInputState();
 
 // ⚠️ THE EDGE, AND IT IS A SEPARATE THING FROM THE STATE.
 //

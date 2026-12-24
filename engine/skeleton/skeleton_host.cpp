@@ -76,6 +76,11 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include "ltwindow_ios.h"
+#endif
+
 #include "iclientshell.h"
 #include "iltdirectmusic.h"
 
@@ -3362,8 +3367,23 @@ static bool LTHost_WantMetal(bool bWindow)
 //     Contents/Helpers before).
 // ⚠️ ONCE PER PROCESS: nothing below resets the engine's globals or the game
 // module on the way out. The launcher restarts itself after a game.
+#if TARGET_OS_IPHONE
+// The app is leaving the front (true) or is back (false). ⚠️ iOS may end a
+// suspended app without a word, so what the Mac saves at exit is saved here.
+static void OnSuspend(bool bSuspended)
+{
+    LTAudio_SetPaused(bSuspended);
+    if (bSuspended) LTConfig_Write("autoexec.cfg");
+    printf("[HOST] %s\n", bSuspended ? "suspended" : "resumed");
+    fflush(stdout);
+}
+#endif
+
 extern "C" int NOLF1_Main(int argc, char** argv)
 {
+#if TARGET_OS_IPHONE
+    LTWindow_SetSuspendHook(&OnSuspend);
+#endif
     bool bClient = true;
     for (int i = 1; i < argc; ++i)
         if (!strcmp(argv[i], "--server")) bClient = false;
@@ -4451,6 +4471,18 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                 {
                     LTGetNullRender()->PresentToWindow();
                     LTComp_FrameEnd();
+#if TARGET_OS_IPHONE
+                    // CInterfaceMgr::UseCursor sets this at every change, with
+                    // either kind of cursor: 0 = the player points at things.
+                    if (!LTWorldWalk_Active())
+                    {
+                        const LTConsoleVar* pCC = LTGetConsole()->Find("CursorCenter");
+                        // And with the controls off (the loading and "mission
+                        // failed" screens) a tap is a click, which ends them.
+                        LTWindow_SetMouseLook(pCC && LTGetConsole()->GetFloat(pCC) != 0.0f
+                                              && (LTCommand_GetInputState() || LTWindow_GetCinematic()));
+                    }
+#endif
                     LTWindow_PumpEvents();
 
                     // ⚠️ THE TITLE BAR: which renderer draws the 3D view, and

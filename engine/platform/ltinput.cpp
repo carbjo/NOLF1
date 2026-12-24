@@ -208,6 +208,10 @@ void LTInput_Pump(IClientShell* pShell)
                           0, PackXY(ev.m_X, ev.m_Y));
                 break;
 
+            case LTInputEvent::kCommand:
+                LTCommand_Set(ev.m_Code, ev.m_Button != 0);
+                break;
+
             case LTInputEvent::kWheel:
                 LTBind_OnWheel(ev.m_DY);
                 break;
@@ -581,6 +585,12 @@ void LTInput_AddAxisRadians(float fYaw, float fPitch)
     g_AxisDY += fPitch / kAxisGain;
 }
 
+void LTInput_AddLook(float fDX, float fDY)
+{
+    g_AxisDX += fDX;
+    g_AxisDY += fDY;
+}
+
 void LTInput_TakeAxisOffsets(float* p3)
 {
     if (!p3) return;
@@ -676,6 +686,8 @@ void LTCommand_Set(int nCommand, bool bOn)
 // again. Here: off releases what the game sees (OFF edges), on gives back
 // what is still held (ON edges). HANDOVER 5er. LT_NOINPUTSTATE=1 = the old
 // stub (says so).
+bool LTCommand_GetInputState() { return g_bInputState; }
+
 void LTCommand_SetInputState(bool bOn)
 {
     static const bool s_bOld = []() {

@@ -7,13 +7,21 @@
 // ----------------------------------------------------------------------- //
 
 #include <atomic>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#else
 #import <Cocoa/Cocoa.h>
+#endif
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include "ltmetal.h"
 #include "lt3d.h"
 #include "ltwindow.h"
+#if TARGET_OS_IPHONE
+#include "ltwindow_ios.h"
+#endif
 #include "ltcomp.h"
 
 #include <math.h>
@@ -899,18 +907,26 @@ bool LTMetal_Attach(int nWidth, int nHeight)
         if (!g_Device) { Fail("no Metal device"); return false; }
         if (!BuildPipeline()) return false;
 
+#if TARGET_OS_IPHONE
+        // The app's view IS a Metal layer; the "content view" is that layer.
+        g_Layer = (__bridge CAMetalLayer*)LTWindow_GetContentView();
+        if (!g_Layer) { Fail("no layer to attach to"); return false; }
+#else
         // The layer goes on the window's existing content view.
         NSView* v = (__bridge NSView*)LTWindow_GetContentView();
         if (!v) { Fail("no content view to attach to"); return false; }
 
         g_Layer = [CAMetalLayer layer];
+#endif
         [g_Layer setDevice:g_Device];
         [g_Layer setPixelFormat:MTLPixelFormatBGRA8Unorm];
         [g_Layer setFramebufferOnly:YES];
         [g_Layer setDrawableSize:CGSizeMake(nWidth, nHeight)];
+#if !TARGET_OS_IPHONE
         [g_Layer setFrame:[v bounds]];
         [v setWantsLayer:YES];
         [v setLayer:g_Layer];
+#endif
     }
 
     // Handle 0 means "no texture", so index 0 is never used.
@@ -2331,6 +2347,11 @@ namespace
     bool CompAcquire()
     {
         if (g_nSlot >= 0) return true;
+#if TARGET_OS_IPHONE
+        // ⚠️ No GPU work in the background. PumpEvents parks a running game;
+        // this is for a loading screen, which presents without pumping.
+        LTWindow_ParkIfPaused();
+#endif
         if (!g_FrameSem) g_FrameSem = dispatch_semaphore_create(kSlots);
         dispatch_semaphore_wait(g_FrameSem, DISPATCH_TIME_FOREVER);
         g_nSlot = g_nNextSlot;
@@ -2397,6 +2418,18 @@ namespace
 bool LTMetal_CompAttach()
 {
     if (!EnsureDevice()) return false;
+#if TARGET_OS_IPHONE
+    g_CompLayer = (__bridge CAMetalLayer*)LTWindow_GetContentView();
+    int w = 0, h = 0;
+    if (!g_CompLayer || !LTWindow_PixelSize(&w, &h))
+    { g_CompLayer = nil; Fail("no layer for the compositor"); return false; }
+    [g_CompLayer setDevice:g_Device];
+    [g_CompLayer setPixelFormat:MTLPixelFormatBGRA8Unorm];
+    [g_CompLayer setFramebufferOnly:YES];
+    [g_CompLayer setMaximumDrawableCount:3];
+    [g_CompLayer setDrawableSize:CGSizeMake(w, h)];
+    return true;
+#else
     NSView* v = (__bridge NSView*)LTWindow_GetContentView();
     if (!v) { Fail("no content view for the compositor"); return false; }
 
@@ -2424,12 +2457,16 @@ bool LTMetal_CompAttach()
         [v setWantsLayer:YES];
     }
     return true;
+#endif
 }
 
 
 bool LTMetal_CompOutputSize(int* pW, int* pH)
 {
     if (!g_CompLayer) return false;
+#if TARGET_OS_IPHONE
+    return LTWindow_PixelSize(pW, pH);
+#else
     NSView* v = (__bridge NSView*)LTWindow_GetContentView();
     if (!v) return false;
     NSRect b = [v convertRectToBacking:[v bounds]];
@@ -2437,6 +2474,7 @@ bool LTMetal_CompOutputSize(int* pW, int* pH)
     if (w <= 0 || h <= 0) return false;
     *pW = w; *pH = h;
     return true;
+#endif
 }
 
 
@@ -2594,12 +2632,14 @@ bool LTMetal_Composite(const unsigned char* pB, const unsigned char* pG,
             // the old one is stretched by the window server.
             const CGSize want = CGSizeMake(nOutW, nOutH);
             if (!CGSizeEqualToSize([g_CompLayer drawableSize], want)) [g_CompLayer setDrawableSize:want];
+#if !TARGET_OS_IPHONE
             NSView* v = (__bridge NSView*)LTWindow_GetContentView();
             if (v)
             {
                 const CGFloat sc = [[v window] backingScaleFactor];
                 if (sc > 0 && [g_CompLayer contentsScale] != sc) [g_CompLayer setContentsScale:sc];
             }
+#endif
             drawable = [g_CompLayer nextDrawable];
             if (!drawable) { CompCommit(false); return false; }
             target = [drawable texture];
@@ -2697,8 +2737,10 @@ void LTMetal_CompShutdown()
     {
         if (g_CompLayer)
         {
+#if !TARGET_OS_IPHONE
             NSView* v = (__bridge NSView*)LTWindow_GetContentView();
             if (v && [v layer] == g_CompLayer) { [v setLayer:nil]; [v setWantsLayer:NO]; }
+#endif
             g_CompLayer = nil;
         }
         for (int i = 0; i < kSlots; ++i) { g_Slots[i].m_Arena = nil; g_Slots[i].m_B = nil; g_Slots[i].m_G = nil; g_Slots[i].m_Cap = 0; }
