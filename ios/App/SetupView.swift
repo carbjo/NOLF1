@@ -121,7 +121,7 @@ struct SettingsView: View {
                             Button("Reset Layouts", role: .destructive) { GamepadManager.shared.reset() }
                         }
                 } header: { Text("Controls") } footer: {
-                    Text("Two-finger steering: while one finger looks around, a second finger on the free part of the screen fires for as long as it is down. In menus the first finger moves the pointer from a distance and the second one clicks; swipe quickly with the second to change the distance. A tap with one finger still clicks where it lands.")
+                    Text("Two-finger steering: while one finger looks around, a second finger on the free part of the screen fires for as long as it is down. In menus the first finger moves the pointer from where it is, like a trackpad, and the second one clicks. A tap with one finger clicks where it lands.")
                 }
                 Section {
                     Picker("Text and HUD size", selection: $s.interfaceLines) {

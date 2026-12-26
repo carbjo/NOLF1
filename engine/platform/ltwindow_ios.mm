@@ -15,6 +15,7 @@
 #include "ltwindow.h"
 #include "ltwindow_ios.h"
 #include "ltinput.h"
+#include "ltcomp.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -43,7 +44,7 @@ namespace
     // ---- what the app posted, waiting for the engine's thread ---- //
     struct Post
     {
-        enum Kind { kKey, kChar, kPointer, kLook, kButton, kWheel, kCommand, kRelease };
+        enum Kind { kKey, kChar, kPointer, kPointerBy, kLook, kButton, kWheel, kCommand, kRelease };
         Kind    m_Kind;
         int     m_Code;
         bool    m_bDown;
@@ -60,7 +61,7 @@ namespace
         if (!g_Posts.empty() && g_Posts.back().m_Kind == k)
         {
             Post& p = g_Posts.back();
-            if (k == Post::kLook)    { p.m_X += x; p.m_Y += y; return; }
+            if (k == Post::kLook || k == Post::kPointerBy) { p.m_X += x; p.m_Y += y; return; }
             if (k == Post::kPointer) { p.m_X = x; p.m_Y = y; return; }
         }
         // Old input is worse than none -- but never drop the letting-go.
@@ -77,6 +78,7 @@ namespace
     void                        (*g_fnSuspend)(bool) = 0;
 
     int                         g_nPtrX = 0, g_nPtrY = 0;   // surface pixels
+    float                       g_fPtrX = 0, g_fPtrY = 0;   // the same, for slow fingers
 
     void Push(int nKind, int nCode, int nButton)
     {
@@ -120,7 +122,15 @@ namespace
                 // The mapper is the compositor's and reads its last frame, so
                 // it is asked here, on the engine's thread, never by a touch.
                 if (g_fnPointMap && g_fnPointMap(p.m_X * sc, p.m_Y * sc, &x, &y))
-                { g_nPtrX = x; g_nPtrY = y; }
+                { g_nPtrX = x; g_nPtrY = y; g_fPtrX = (float)x; g_fPtrY = (float)y; }
+                Push(LTInputEvent::kMouseMove, 0, 0);
+                break;
+            }
+            case Post::kPointerBy:
+            {
+                const float sc = g_fScale.load();
+                if (!LTComp_MoveOnSurface(p.m_X * sc, p.m_Y * sc, &g_fPtrX, &g_fPtrY)) break;
+                g_nPtrX = (int)g_fPtrX; g_nPtrY = (int)g_fPtrY;
                 Push(LTInputEvent::kMouseMove, 0, 0);
                 break;
             }
@@ -144,6 +154,7 @@ extern "C" void NOLF1iOS_SetSize(float w, float h, float sc)
 extern "C" void NOLF1iOS_Key(int nVK, bool b)         { if (nVK) AddPost(Post::kKey, nVK, b, 0, 0); }
 extern "C" void NOLF1iOS_Char(int c)                  { if (c >= 32 && c < 127) AddPost(Post::kChar, c, true, 0, 0); }
 extern "C" void NOLF1iOS_Pointer(float x, float y)    { AddPost(Post::kPointer, 0, true, x, y); }
+extern "C" void NOLF1iOS_PointerBy(float dx, float dy) { AddPost(Post::kPointerBy, 0, true, dx, dy); }
 extern "C" void NOLF1iOS_Look(float dx, float dy)     { AddPost(Post::kLook, 0, true, dx, dy); }
 extern "C" void NOLF1iOS_MouseButton(int n, bool b)   { AddPost(Post::kButton, n, b, 0, 0); }
 extern "C" void NOLF1iOS_Wheel(int n)                 { if (n) AddPost(Post::kWheel, n, true, 0, 0); }
@@ -262,6 +273,16 @@ void LTWindow_PumpEvents()
         }
         now.assign(g_Posts.begin(), g_Posts.begin() + (long)n);
         g_Posts.erase(g_Posts.begin(), g_Posts.begin() + (long)n);
+    }
+    // The pointer starts in the middle of the picture: a finger moves it from
+    // where it is, and the corner it starts in otherwise is a long way off.
+    static bool s_bPlaced = false;
+    float fX = 0, fY = 0;
+    if (!s_bPlaced && LTComp_MoveOnSurface(0, 0, &fX, &fY))
+    {
+        s_bPlaced = true;
+        const Post p = { Post::kPointer, 0, true, g_fW.load() / 2, g_fH.load() / 2 };
+        Deliver(p);
     }
     for (size_t i = 0; i < now.size(); ++i) Deliver(now[i]);
 }

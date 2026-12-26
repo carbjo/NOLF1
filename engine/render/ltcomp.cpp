@@ -336,3 +336,19 @@ bool LTComp_OutputToSurface(float fX, float fY, int* pX, int* pY)
     *pY = (int)y;
     return true;
 }
+
+
+bool LTComp_MoveOnSurface(float fDX, float fDY, float* pX, float* pY)
+{
+    if (!g_bHaveMap || g_LastMap.m_DstW <= 0 || g_LastMap.m_DstH <= 0) return false;
+    const LTCompMap& m = g_LastMap;
+    float x = *pX + fDX * m.m_SrcW / (float)m.m_DstW;
+    float y = *pY + fDY * m.m_SrcH / (float)m.m_DstH;
+    if (x > m.m_SrcX + m.m_SrcW - 1.0f) x = m.m_SrcX + m.m_SrcW - 1.0f;
+    if (y > m.m_SrcY + m.m_SrcH - 1.0f) y = m.m_SrcY + m.m_SrcH - 1.0f;
+    if (x < m.m_SrcX) x = m.m_SrcX;
+    if (y < m.m_SrcY) y = m.m_SrcY;
+    *pX = x;
+    *pY = y;
+    return true;
+}

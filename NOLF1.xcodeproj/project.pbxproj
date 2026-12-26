@@ -1012,7 +1012,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = EJBTKE7CEJ;
+				DEVELOPMENT_TEAM = 7K4RY698N6;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/engine/platform";
@@ -1030,7 +1030,7 @@
 					"-export_dynamic",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.schonder.nolf.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = com.carbjo.nolfios;
 				PRODUCT_NAME = NOLF;
 				SDKROOT = iphoneos;
 				STRIP_STYLE = "non-global";
@@ -1054,7 +1054,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = EJBTKE7CEJ;
+				DEVELOPMENT_TEAM = 7K4RY698N6;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/engine/platform";
@@ -1072,7 +1072,7 @@
 					"-export_dynamic",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.schonder.nolf.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = com.carbjo.nolfios;
 				PRODUCT_NAME = NOLF;
 				SDKROOT = iphoneos;
 				STRIP_STYLE = "non-global";

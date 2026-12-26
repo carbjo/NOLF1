@@ -74,11 +74,10 @@ The controls are the touch overlay of PocketShaver (`ios/Overlay`):
   look around. While one finger looks, a second one on the free part of the
   screen fires. Dragging on **Fire** aims while shooting. Crouch, run and
   objectives stay on after a tap, and last as long as the finger when held.
-- In menus a tap is a click. Drag a finger to move the pointer, which keeps a
-  distance so that your thumb does not cover it; a second finger clicks, and a
-  quick swipe with it changes the distance (above, far above, beside or
-  diagonally above). The buttons at the side go back, open the keyboard and open
-  the settings; a cutscene has a **Skip** button instead.
+- In menus a tap is a click. Drag a finger anywhere to move the pointer from
+  where it is, like a trackpad; a second finger clicks. The buttons at the
+  side go back, open the keyboard and open the settings; a cutscene has a
+  **Skip** button instead.
 - **Two-finger steering** in the settings turns the second finger off.
 - Two layouts are included, "Drag to look" and "Two sticks". Swipe left or right
   with three fingers to switch, down to edit, up to hide the buttons. **Edit

@@ -40,6 +40,9 @@ void NOLF1iOS_Key(int nVK, bool bDown);
 void NOLF1iOS_Char(int c);
 // The pointer, in points from the layer's top left: menus.
 void NOLF1iOS_Pointer(float x, float y);
+
+// The same from where the pointer is now: a distance in points.
+void NOLF1iOS_PointerBy(float dx, float dy);
 // The view turned by this many mouse counts: gameplay. Fractions are kept.
 void NOLF1iOS_Look(float dx, float dy);
 // 0 left, 1 right, 2 middle; at the pointer's last position.

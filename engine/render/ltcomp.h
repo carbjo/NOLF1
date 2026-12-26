@@ -115,4 +115,8 @@ void LTComp_FrameEnd();
 // mouse). Clamped into the mapped rectangle.
 bool LTComp_OutputToSurface(float fX, float fY, int* pX, int* pY);
 
+// Moves a surface position by a distance in output pixels and keeps it inside
+// the picture: the finger as a trackpad (iOS).
+bool LTComp_MoveOnSurface(float fDX, float fDY, float* pX, float* pY);
+
 #endif // __LT_COMP_H__

@@ -5,21 +5,30 @@ DLL from the NOLF 1 v1.003 mod SDK) and runs it on a **new engine** behind
 LithTech 2's own interface. The goal is to stay as close to the original as
 possible. This file lists every place where it does not, in two parts:
 
-1. **Behaviour differences** (E-001 to E-019): where the game looks or plays
+1. **Behaviour differences** (E-001 to E-020): where the game looks or plays
    differently from the Windows version. Most of them are in the engine. Only
-   three change the game's own source code (E-002, E-013, E-014). Where it
+   four change the game's own source code (E-002, E-013, E-014, E-020). Where it
    makes sense, an environment variable switches back to the original behaviour.
 2. **Source fixes** (D-001 to D-037): changes to the original sources that were
    needed to build 2000-era Win32/MSVC code with clang for 64-bit macOS. None
    of them is meant to change what the game does.
 
 Changes in the game's own sources are marked in the code:
-`// PORT:` for the build fixes, `// PORT-BEHAVIOUR:` for the three behaviour
+`// PORT:` for the build fixes, `// PORT-BEHAVIOUR:` for the four behaviour
 changes, so `grep -rn 'PORT-BEHAVIOUR' NOLF/` finds exactly those.
 
 ---
 
 ## Part 1 — Behaviour differences
+
+### E-020 — acid, gas and electricity hurt the same above 80 fps *(game source change)*
+A damaging volume hurts through short overlapping doses, one per frame, and the
+game keeps at most 20 of them. That is enough up to 80 fps. Above that the rest
+was dropped: at 120 fps M11S01's acid cost 0.84 health a second instead of 1.36.
+In the port, doses from the same volume less than 1/80 of a second apart share
+one place, with the same total damage: 1.26 a second at 120 fps, 1.28 at 240.
+At a steady 60 fps nothing changes.
+File: `NOLF/ObjectDLL/Destructible.cpp`.
 
 ### E-019 — iOS: touch controls
 On iPhone and iPad the game is played with an on-screen overlay. It sends the

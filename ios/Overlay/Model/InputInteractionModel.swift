@@ -5,7 +5,7 @@
 //  Created by Carl Björkman on 2025-12-31.
 //
 //  NOLF: talks to the engine (NOLF1iOS_*) instead of the emulator's ADB. The
-//  clipboard is gone with it; the hover modes and the second-finger click are in
+//  clipboard and the hover modes are gone with it; the second-finger click is in
 //  App/TouchSteering.swift.
 //  "Relative mouse mode" is not a setting here: the engine says when the game
 //  flies the camera.
