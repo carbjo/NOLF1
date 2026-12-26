@@ -32,6 +32,10 @@
 #define MAXIMUM_FRICTION		15.0f
 #define MINIMUM_FORCE			0.0f
 
+// PORT-BEHAVIOUR: see AddProgressiveDamage. 20 slots of 0.25 seconds hold one
+// volume's damage down to 1/80 of a second per frame.
+#define VOLUME_DAMAGE_MERGE_TIME	0.0125f
+
 extern CGameServerShell* g_pGameServerShell;
 extern CVarTrack g_DamageScale;
 extern CVarTrack g_HealScale;
@@ -772,6 +776,30 @@ void CDestructible::AddProgressiveDamage(DamageStruct & damage)
 		}
 	}
 
+
+	// PORT-BEHAVIOUR: a volume (acid, gas, electricity) hurts the same above
+	// 80 fps. It sends its damage every frame, scaled by the frame time and
+	// lasting 0.25 seconds, and each one takes a slot of its own (DoDamage
+	// sends no container handle). 60 fps needs 15 or 16 of the 20 slots, 120
+	// fps needs 30: the rest was dropped, and a third of the damage with it.
+	// So a volume's damage joins the slot the same volume took less than 1/80
+	// of a second ago, as a rate that does the same damage in the time that
+	// slot has left. At 60 fps no slot is that young. See DEVIATIONS.md E-020.
+
+	if (damage.hDamager && !damage.hContainer && IsKindOf(damage.hDamager, "VolumeBrush"))
+	{
+        for (i=0; i < MAX_PROGRESSIVE_DAMAGE; i++)
+		{
+			DamageStruct & slot = m_ProgressiveDamage[i];
+
+			if (slot.fDuration > 0.0f && slot.hDamager == damage.hDamager && slot.eType == damage.eType &&
+				slot.fDuration > damage.fDuration - VOLUME_DAMAGE_MERGE_TIME)
+			{
+				slot.fDamage += damage.fDamage * damage.fDuration / slot.fDuration;
+				return;
+			}
+		}
+	}
 
 
     for (i=0; i < MAX_PROGRESSIVE_DAMAGE; i++)
