@@ -667,6 +667,8 @@ static void LTHost_GetAxisOffsets(LTFLOAT* pOffsets)
 
 // Defined with the sound host below (they need g_pHostSound).
 static void LTHost_SetListener(LTBOOL bInClient, LTVector* pPos, LTRotation* pRot);
+static LTRESULT LTHost_SndSetPosition(HLTSOUND h, LTVector* pPos);
+static LTRESULT LTHost_SndGetPosition(HLTSOUND h, LTVector* pPos);
 static void LTHost_GetListener(LTBOOL* pInClient, LTVector* pPos, LTRotation* pRot);
 
 // ⚠️ The command state the whole movement system reads. See ltinput.h.
@@ -1440,6 +1442,8 @@ public:
         InitSound        = LTHost_SndInit;
         KillSound        = LTHost_SndKill;
         KillSoundLoop    = LTHost_SndKillLoop;
+        SetSoundPosition = LTHost_SndSetPosition;
+        GetSoundPosition = LTHost_SndGetPosition;
         PauseSounds      = LTHost_SndPause;
         ResumeSounds     = LTHost_SndResume;
         GetSoundDuration = LTHost_SndDuration;
@@ -2693,6 +2697,23 @@ static void LTHost_SndKillLoop(HLTSOUND h)
     if (g_pHostSound) g_pHostSound->KillSoundLoop(h);
 }
 
+// The game moves some sounds itself: a flying projectile, the player's own
+// motorcycle, steam on a moving pipe. A stub left them where they began.
+static LTRESULT LTHost_SndSetPosition(HLTSOUND h, LTVector* pPos)
+{
+    LTIMPL("ILTClient::SetSoundPosition");
+    static const bool s_bOld = (getenv("LT_NOSNDFOLLOW") != 0);     // said by the server host
+    if (s_bOld || !g_pHostSound) return LT_ERROR;
+    return g_pHostSound->SetSoundPosition(h, pPos);
+}
+
+static LTRESULT LTHost_SndGetPosition(HLTSOUND h, LTVector* pPos)
+{
+    LTIMPL("ILTClient::GetSoundPosition");
+    if (!g_pHostSound) return LT_ERROR;
+    return g_pHostSound->GetSoundPosition(h, pPos);
+}
+
 static void LTHost_SndPause()
 {
     if (g_pHostSound) g_pHostSound->PauseSounds();
@@ -3847,7 +3868,8 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             LTServerHost_SetSoundQueries(&LTHost_SrvSndDone,
                                          &LTHost_SrvSndDuration,
                                          &LTHost_SndKill,
-                                         &LTHost_SndKillLoop);
+                                         &LTHost_SndKillLoop,
+                                         &LTHost_SndSetPosition);
 
             // ⚠️ THE CLOCK IS ADVANCED HERE, ONCE PER FRAME, and nowhere else.
             // In fixed-step mode that is what makes the run reproducible: N

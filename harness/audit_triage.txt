@@ -11,7 +11,6 @@ call:ILTServer::FindWorldModelObjectIntersections  todo  a rotating door cannot 
 call:ILTClient::IsDone              todo  the client never learns that a line of dialogue has ended, so its subtitle is not cleared (CharacterFX.cpp:659). Read, not tried
 call:ILTClient::GetLocalClientID    todo  WeaponFX.cpp:283 uses the number without checking the error, so "did the player fire this?" is answered from an unset variable. Read, not tried
 call:ILTClient::GetPointStatus      todo  debris that leaves the level is not stopped (DebrisFX.cpp:487). Read, not tried
-call:ILTClient::SetSoundPosition    todo  sounds that move (vehicles, projectiles) stay where they began; CLTSoundMgr has the code, nothing connects it. Read, not tried
 call:ILTServer::CastRay             todo  sprites set "flush with world" are not moved onto the surface (ScaleSprite.cpp:408). Read, not tried
 call:ILTClient::GetAttachments      todo  a fading body's weapon and hat do not fade with it (BodyFX.cpp:161). Read, not tried
 call:ILTServer::Random              todo  small: every map light updates on the same frame (ClientLightFX.cpp:569)

@@ -204,10 +204,12 @@ void            LTServerHost_SetSoundPlayer(LTServerSoundFn fn);
 typedef LTRESULT (*LTServerSoundDoneFn)(HLTSOUND h, LTBOOL* pbDone);
 typedef LTRESULT (*LTServerSoundDurFn)(HLTSOUND h, LTFLOAT* pfDuration);
 typedef void     (*LTServerSoundKillFn)(HLTSOUND h);
+typedef LTRESULT (*LTServerSoundMoveFn)(HLTSOUND h, LTVector* pPos);
 void            LTServerHost_SetSoundQueries(LTServerSoundDoneFn fnDone,
                                              LTServerSoundDurFn fnDur,
                                              LTServerSoundKillFn fnKill,
-                                             LTServerSoundKillFn fnKillLoop);
+                                             LTServerSoundKillFn fnKillLoop,
+                                             LTServerSoundMoveFn fnMove);
 
 // ⚠️ ILTServer::IsCommandOn -- the server asking whether a CLIENT holds a
 // command (fire, duck, run). PlayerObj.cpp:1213-1317 picks the player's

@@ -357,6 +357,8 @@ namespace
         return (g_pCommandFn && g_pCommandFn(nCommand)) ? LTTRUE : LTFALSE;
     }
     LTServerSoundKillFn g_pSoundKillLoopFn = 0;
+    LTServerSoundMoveFn g_pSoundMoveFn = 0;
+    LTRESULT LTHost_PlayAttachedSound(PlaySoundInfo* pInfo);
 
     LTRESULT LTHost_ServerPlaySound(PlaySoundInfo* pInfo)
     {
@@ -379,7 +381,129 @@ namespace
             }
         }
         if (!g_pSoundFn) { pInfo->m_hSound = 0; return LT_ERROR; }
-        return g_pSoundFn(pInfo);
+        if (!(pInfo->m_dwFlags & PLAYSOUND_ATTACHED)) return g_pSoundFn(pInfo);
+        return LTHost_PlayAttachedSound(pInfo);
+    }
+
+    // ⚠️ PLAYSOUND_ATTACHED -- "position comes from object in m_hObject", and
+    // the port did not know the flag. Two faults in one:
+    //   * the sound was played at the caller's m_vPosition, which an attached
+    //     sound need not fill in. Door.cpp:2016 does not: every door without a
+    //     SoundPos opened at the WORLD ORIGIN, out of earshot in most levels;
+    //   * it stayed where it began: a line spoken by someone walking, a lift.
+    // The original (SoundInstance::Init 0x100356f3, UpdateTimer 0x1003586c)
+    // takes the object's position at the start and again whenever the object
+    // has moved. When the object goes, the sound stops -- unless the game
+    // holds its handle; then it stays where it was until the game kills it.
+    // LT_NOSNDFOLLOW=1 = the old way (says so).
+    struct SAttachedSound
+    {
+        HLTSOUND    m_hSound;
+        SRec*       m_pObj;
+        bool        m_bGameHasHandle;
+        // LT_SNDFOLLOWTRACE only:
+        std::string m_sName, m_sObj;
+        float       m_Start[3], m_Heard[3], m_fMaxMove, m_fMaxGap;
+    };
+    std::vector<SAttachedSound> g_AttachedSounds;
+
+    bool LTHost_NoSoundFollow()
+    {
+        static const bool s_b = []() {
+            const bool b = (getenv("LT_NOSNDFOLLOW") != 0);
+            if (b) { printf("[SOUND] LT_NOSNDFOLLOW=1 -- attached and moved sounds stay where they began (old)\n"); fflush(stdout); }
+            return b; }();
+        return s_b;
+    }
+
+    float SoundDist(const float* a, const float* b)
+    {
+        const float x = a[0]-b[0], y = a[1]-b[1], z = a[2]-b[2];
+        return sqrtf(x*x + y*y + z*z);
+    }
+
+    // LT_SNDFOLLOWTRACE=1 -- [SNDFOLLOW] one line per attached sound when it
+    // ends: how far its object went, and how far the sound was ever from it.
+    void LTHost_ForgetAttachedSound(size_t i, const char* pWhy)
+    {
+        static const bool s_bTrace = (getenv("LT_SNDFOLLOWTRACE") != 0);
+        if (s_bTrace)
+        {
+            const SAttachedSound& a = g_AttachedSounds[i];
+            printf("[SNDFOLLOW]|%s|%s|moved %.0f|gap %.0f|%s\n", a.m_sName.c_str(), a.m_sObj.c_str(),
+                   a.m_fMaxMove, a.m_fMaxGap, pWhy);
+            fflush(stdout);
+        }
+        g_AttachedSounds.erase(g_AttachedSounds.begin() + i);
+    }
+
+    LTRESULT LTHost_PlayAttachedSound(PlaySoundInfo* pInfo)
+    {
+        SRec* p = CLTServerObjects::FromHandle(pInfo->m_hObject);
+        pInfo->m_hSound = 0;
+        if (!p || !g_Objects.Contains(p)) return LT_ERROR;      // CServerMgr::PlaySound: must name its object
+
+        // Our own copy: the position is ours to fill in, and we need the
+        // handle whether the game asked for one or not.
+        PlaySoundInfo si = *pInfo;
+        const bool bPlaced = (si.m_dwFlags & (PLAYSOUND_3D | PLAYSOUND_AMBIENT)) != 0;
+        const bool bHandle = (si.m_dwFlags & PLAYSOUND_GETHANDLE) != 0;
+        if (bPlaced && !LTHost_NoSoundFollow())
+            for (int k = 0; k < 3; ++k) ((float*)&si.m_vPosition)[k] = p->m_Pos[k];
+        si.m_dwFlags |= PLAYSOUND_GETHANDLE;
+
+        const LTRESULT r = g_pSoundFn(&si);
+        if (r != LT_OK) return r;
+        if (bHandle) pInfo->m_hSound = si.m_hSound;
+
+        if (bPlaced && si.m_hSound)
+        {
+            SAttachedSound a;
+            a.m_hSound = si.m_hSound;
+            a.m_pObj = p;
+            a.m_bGameHasHandle = bHandle;
+            a.m_sName = si.m_szSoundName;
+            a.m_sObj = p->m_sName.empty() ? ((p->m_pClass && p->m_pClass->m_ClassName) ? p->m_pClass->m_ClassName : "?") : p->m_sName;
+            for (int k = 0; k < 3; ++k) { a.m_Start[k] = p->m_Pos[k]; a.m_Heard[k] = ((float*)&si.m_vPosition)[k]; }
+            a.m_fMaxMove = 0.0f;
+            a.m_fMaxGap = SoundDist(a.m_Start, a.m_Heard);
+            g_AttachedSounds.push_back(a);
+        }
+        return LT_OK;
+    }
+
+    // Once a frame, after the objects have moved and BEFORE SweepDead: a
+    // record marked dead is still ours to look at, and none is freed (or its
+    // address handed to a new object) while a sound still names it.
+    void LTHost_FollowSounds(bool bWorldGoing = false)
+    {
+        const bool bOld = LTHost_NoSoundFollow();
+        for (size_t i = g_AttachedSounds.size(); i-- > 0; )
+        {
+            SAttachedSound& a = g_AttachedSounds[i];
+            if (bWorldGoing || !g_Objects.IsLive(a.m_pObj))
+            {
+                if (!a.m_bGameHasHandle && !bOld && g_pSoundKillFn) g_pSoundKillFn(a.m_hSound);
+                LTHost_ForgetAttachedSound(i, a.m_bGameHasHandle ? "object gone, the game's to stop" : "object gone, stopped");
+                continue;
+            }
+            const float* pPos = a.m_pObj->m_Pos;
+            a.m_fMaxMove = std::max(a.m_fMaxMove, SoundDist(pPos, a.m_Start));
+            if (bOld)
+            {
+                LTBOOL bDone = LTTRUE;
+                if (!g_pSoundDoneFn || g_pSoundDoneFn(a.m_hSound, &bDone) != LT_OK || bDone)
+                { LTHost_ForgetAttachedSound(i, "ended"); continue; }
+            }
+            else
+            {
+                // Refused = no longer playing.
+                if (!g_pSoundMoveFn || g_pSoundMoveFn(a.m_hSound, (LTVector*)pPos) != LT_OK)
+                { LTHost_ForgetAttachedSound(i, "ended"); continue; }
+                for (int k = 0; k < 3; ++k) a.m_Heard[k] = pPos[k];
+            }
+            a.m_fMaxGap = std::max(a.m_fMaxGap, SoundDist(pPos, a.m_Heard));
+        }
     }
 
     // ⚠️ "NOT KNOWN" IS SPELLED "DONE", not LT_ERROR -- see the header. With no
@@ -6802,6 +6926,7 @@ namespace
             // Trackers point at the records about to be freed.
             LTHost_ResetTrackers();
 
+            LTHost_FollowSounds(true);
             const unsigned int nGone = g_Objects.ClearObjects();
             LTHost_ForgetFreedAttachments();
             printf("[SERVER] world change: destroyed %u object(s) from the "
@@ -7428,6 +7553,7 @@ void LTServerHost_Update(float fElapsed)
         LTHost_UpdateFreeAttachments();
         LTServerBrush_Update();
         g_nMsgIn += LTMessage_PumpServer();
+        LTHost_FollowSounds();
         g_Objects.SweepDead();
         LTHost_ForgetFreedAttachments();
         g_nLastStep = LTStub_Count() - n0;
@@ -7714,6 +7840,7 @@ void LTServerHost_Update(float fElapsed)
     // to the end of the frame it was removed in, which is what the game
     // assumes -- it removes an object and keeps using its own pointer for the
     // rest of the call.
+    LTHost_FollowSounds();
     g_Objects.SweepDead();
     LTHost_ForgetFreedAttachments();
 
@@ -8114,12 +8241,14 @@ void LTServerHost_SetSoundPlayer(LTServerSoundFn fn) { g_pSoundFn = fn; }
 void LTServerHost_SetSoundQueries(LTServerSoundDoneFn fnDone,
                                   LTServerSoundDurFn fnDur,
                                   LTServerSoundKillFn fnKill,
-                                  LTServerSoundKillFn fnKillLoop)
+                                  LTServerSoundKillFn fnKillLoop,
+                                  LTServerSoundMoveFn fnMove)
 {
     g_pSoundDoneFn     = fnDone;
     g_pSoundDurFn      = fnDur;
     g_pSoundKillFn     = fnKill;
     g_pSoundKillLoopFn = fnKillLoop;
+    g_pSoundMoveFn     = fnMove;
 }
 
 
