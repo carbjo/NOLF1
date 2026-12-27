@@ -90,9 +90,11 @@ namespace
     // alpha, for the visible brush objects drawn translucent by it. See
     // ILTWorldModelXform::GetModelAlpha and BrushAlphaOf. Usually empty.
     std::map<std::string, float>       g_Alpha;
-    // ...and the ones the game's CLIENT has tinted (ILTWorldModelXform::
-    // GetModelTint): the sun and moon flares.
-    std::map<std::string, float>       g_Tint;
+    // ...and the colour of the ones that are not white (ILTWorldModelXform::
+    // GetModelColor): coloured by the game's server (Controller: signs, signal
+    // lamps) or by its CLIENT on its own copy (the sun and moon flares).
+    struct SRGB { float c[3]; bool operator!=(const SRGB& o) const { return c[0] != o.c[0] || c[1] != o.c[1] || c[2] != o.c[2]; } };
+    std::map<std::string, SRGB>        g_Tint;
     // ...and the ones whose object has FLAG_FOGDISABLE (IsModelUnfogged).
     std::set<std::string>              g_Unfogged;
 
@@ -241,11 +243,13 @@ namespace
             return g_Unfogged.count(sName) != 0;
         }
 
-        float GetModelTint(const std::string& sName) const override
+        bool GetModelColor(const std::string& sName, float* pRGB3) const override
         {
-            if (g_Tint.empty()) return 1.0f;
-            std::map<std::string, float>::const_iterator it = g_Tint.find(sName);
-            return it == g_Tint.end() ? 1.0f : it->second;
+            if (g_Tint.empty()) return false;
+            std::map<std::string, SRGB>::const_iterator it = g_Tint.find(sName);
+            if (it == g_Tint.end()) return false;
+            for (int k = 0; k < 3; ++k) pRGB3[k] = it->second.c[k];
+            return true;
         }
 
         bool GetModelTransform(const std::string& sName, float* pOut16) const override
@@ -563,7 +567,7 @@ void LTServerBrush_UpdateVisibility()
 
     std::set<std::string> visible;      // upper-case names of VISIBLE live objects
     std::map<std::string, float> alpha; // upper-case name -> alpha, translucent ones
-    std::map<std::string, float> tint;  // world-model name -> the client's tint
+    std::map<std::string, SRGB> tint;   // world-model name -> its colour, when not white
     std::set<std::string> unfogged;     // world-model names
     LTServerHost_LiveObjects(g_Live);
     for (size_t i = 0; i < g_Live.size(); ++i)
@@ -585,19 +589,35 @@ void LTServerBrush_UpdateVisibility()
             bTinted = LTScene_GetGameColor(hClient, col);
         }
         visible.insert(Upper(p->m_sName));
+        // The client's colour if the game's client set one, else the server's.
+        if (!bTinted)
+        {
+            for (int k = 0; k < 3; ++k) col[k] = p->m_Color[k] * (1.0f / 255.0f);
+            bTinted = (p->m_Color[0] & p->m_Color[1] & p->m_Color[2]) != 255;
+        }
         if (bTinted || (p->m_Flags & FLAG_FOGDISABLE))
         {
             std::map<std::string, std::string>::const_iterator m = g_BrushObjects.find(Upper(p->m_sName));
             if (m != g_BrushObjects.end() && (p->m_Flags & FLAG_FOGDISABLE)) unfogged.insert(m->second);
             if (m != g_BrushObjects.end() && bTinted)
             {
-                const float t = (col[0] + col[1] + col[2]) * (1.0f / 3.0f);
-                tint[m->second] = t > 1.0f ? 1.0f : (t > 0.0f ? t : 0.0f);
+                SRGB t;
+                for (int k = 0; k < 3; ++k) t.c[k] = col[k] > 1.0f ? 1.0f : (col[k] > 0.0f ? col[k] : 0.0f);
+                if (t.c[0] < 1.0f || t.c[1] < 1.0f || t.c[2] < 1.0f) tint[m->second] = t;
             }
         }
         float a;
         if (!NoBrushAlpha() && BrushAlphaOf(p, &a)) alpha[Upper(p->m_sName)] = a;
     }
+    static const bool bColTrace = (getenv("LT_BRUSHTRACE") != 0);
+    if (bColTrace)
+        for (std::map<std::string, SRGB>::const_iterator it = tint.begin(); it != tint.end(); ++it)
+        {
+            std::map<std::string, SRGB>::const_iterator o = g_Tint.find(it->first);
+            if (o == g_Tint.end() || o->second != it->second)
+                printf("[BRUSH] t=%.2f colour %s %.2f %.2f %.2f\n", LTServerHost_Time(), it->first.c_str(),
+                       it->second.c[0], it->second.c[1], it->second.c[2]);
+        }
     g_Tint.swap(tint);
     g_Unfogged.swap(unfogged);
 

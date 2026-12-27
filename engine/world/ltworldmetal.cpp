@@ -529,6 +529,12 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             // ...and a model translucent by its OBJECT's alpha (5cf) uses the
             // object-alpha entries instead, which need their handle as much.
             float fObjAlpha;
+            if (ModelAdditive(pre[i]))
+            {
+                for (size_t k = 0; k < pre[i].m_Textures.size(); ++k)
+                    GetObjectAlphaTexture(pre[i].m_Textures[k], 1.0f, true);
+                continue;
+            }
             if (ModelObjectAlpha(pre[i], pXform, &fObjAlpha))
             {
                 for (size_t k = 0; k < pre[i].m_Textures.size(); ++k)
@@ -801,8 +807,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             batch.SetMVP(pM);
             batch.SetOrdered(D.m_bOrdered);
             LTMetal_SetFog(m_FogSky.m_bOn && !D.m_bNoFog, m_FogSky.m_fNear, m_FogSky.m_fFar, m_FogSky.m_RGB);
+            m_bTint = D.m_bTint;
+            for (int k = 0; k < 3; ++k) m_fTint[k] = D.m_fTint[k];
             DrawModel(dummy, pM, *D.m_pModel, D.m_Tex, st,
                       D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, c) : 0, &batch, D.m_ePass);
+            m_bTint = false;
             batch.Flush(m_MetalTex);
             batch.SetOrdered(false);
             if (D.m_bLast) LTMetal_ClearDepth();
@@ -980,6 +989,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             if (IsSkyModel(&mdl[i])) continue;
             if (!Drawable(mdl[i], pXform)) continue;
             { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
+            float fTint[3];
+            if (ModelAdditive(mdl[i]) || BrushTinted(mdl[i], pXform, fTint)) continue;   // pass 4, or below
             const StaticModel& sm = m_Static.m_Models[i];
             st.m_nWorldTris += sm.m_nTris;
             if (sm.m_Runs.empty()) continue;
@@ -1035,9 +1046,14 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         for (size_t i = 0; i < mdl.size() && i < m_Static.m_Models.size(); ++i)
         {
             const StaticModel& sm = m_Static.m_Models[i];
-            if (sm.m_LivePolys.empty() || IsSkyModel(&mdl[i])) continue;
+            // ⚠️ A model with a COLOUR of its own is drawn here whole: it can
+            // change every frame, and the recorded vertices hold none.
+            float fTint[3];
+            const bool bTinted = BrushTinted(mdl[i], pXform, fTint);
+            if ((sm.m_LivePolys.empty() && !bTinted) || IsSkyModel(&mdl[i])) continue;
             if (!Drawable(mdl[i], pXform)) continue;
             { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
+            if (ModelAdditive(mdl[i])) continue;
             const LTWorldModelHeader& M = mdl[i];
             std::vector<const LT3DTexture*> tex(M.m_Textures.size(), (const LT3DTexture*)0);
             for (size_t k = 0; k < M.m_Textures.size(); ++k)
@@ -1056,7 +1072,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
             }
             batch.SetMVP(pM);
-            DrawModel(dummy, pM, M, tex, st, &sm.m_LivePolys, &batch, kPassOpaque);
+            const ModelTint tint(*this, M, pXform);
+            DrawModel(dummy, pM, M, tex, st, bTinted ? 0 : &sm.m_LivePolys, &batch, kPassOpaque);
             batch.Flush(m_MetalTex);
             if (bMoved) LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
         }
@@ -1077,8 +1094,10 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         if (IsSkyModel(&mdl[i])) continue;
         if (!Drawable(mdl[i], pXform)) continue;
         { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
+        if (ModelAdditive(mdl[i])) continue;                                // pass 4 too
 
         const LTWorldModelHeader& M = mdl[i];
+        const ModelTint tint(*this, M, pXform);
         std::vector<const LT3DTexture*> tex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
             tex[k] = GetTexture(M.m_Textures[k]);
@@ -1677,10 +1696,13 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
         if (bObjAlpha && fObjAlpha <= 0.0f) continue;
         if (!bObjAlpha && !HasBlendedSurface(M)) continue;  // the overwhelming majority
+        const bool bAdd = ModelAdditive(M);
+        const ModelTint tint(*this, M, pXform);
 
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
-            btex[k] = bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
+            btex[k] = bAdd      ? GetObjectAlphaTexture(M.m_Textures[k], 1.0f, true)
+                    : bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
                                 : GetTexture(M.m_Textures[k], true);
 
         float Local[16], ModelMVP[16];
@@ -1692,9 +1714,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         }
 
         batch.SetMVP(pUse);
+        if (bAdd) LTMetal_SetFog(false, m_FogWorld.m_fNear, m_FogWorld.m_fFar, m_FogWorld.m_RGB);
         DrawModel(dummy, pUse, M, btex, st, BuildBackToFrontOrder(M, pEye3),
-                  &batch, bObjAlpha ? kPassAll : kPassBlended);
+                  &batch, bObjAlpha || bAdd ? kPassAll : kPassBlended);
         batch.Flush(m_MetalTex);
+        if (bAdd) LTMetal_SetFog(m_FogWorld.m_bOn, m_FogWorld.m_fNear, m_FogWorld.m_fFar, m_FogWorld.m_RGB);
     }
 
     // ---- pass 5: TRANSLUCENT MODELS ------------------------------------- //

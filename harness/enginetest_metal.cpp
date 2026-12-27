@@ -431,7 +431,8 @@ int main(int argc, char** argv)
             bool  GetModelTransform(const std::string&, float*) const override { return false; }
             bool  IsModelUnfogged(const std::string& n) const override
             { return m_bUnfogged && (n == "Clouds1" || n == "Moon" || n == "MoonFlare"); }
-            float GetModelTint(const std::string& n) const override { return n == "MoonFlare" ? m_fTint : 1.0f; }
+            bool GetModelColor(const std::string& n, float* p) const override
+            { if (n != "MoonFlare" || m_fTint >= 1.0f) return false; p[0] = p[1] = p[2] = m_fTint; return true; }
         };
         printf("        WORLDS\\M07S02.DAT, the sky:\n");
         CLTWorldScene scene;
@@ -470,6 +471,111 @@ int main(int argc, char** argv)
         check(dAgree / n < 2.0, "and both draw the same sky");
         check(nLit[0] > 1000 && nLit[1] > 1000, "the flare is seen, though its alpha is empty");
         check(nDark[0] == 0 && nDark[1] == 0, "and only ever adds light");
+    }
+
+    // ---- A WORLD OBJECT'S OWN COLOUR, AND ADDED LIGHT -------------------- //
+    //
+    // ⚠️ T01S03's station signs are a brush drawn as ADDED LIGHT whose colour
+    // the game's Controller fades: orange, black, green when done. With the
+    // colour ignored and the brush blended they were grey boxes that never lit.
+    {
+        struct ColXform : ILTWorldModelXform
+        {
+            std::string m_sWho;             // empty = every model
+            float m_C[3]; bool m_bOn; bool m_bHide;
+            bool GetModelTransform(const std::string&, float*) const override { return false; }
+            bool IsModelHidden(const std::string& n) const override { return m_bHide && n == m_sWho; }
+            bool GetModelColor(const std::string& n, float* p) const override
+            { if (!m_bOn || (!m_sWho.empty() && n != m_sWho)) return false;
+              for (int k = 0; k < 3; ++k) p[k] = m_C[k]; return true; }
+        };
+        printf("        WORLDS\\T01S03.DAT, the station sign:\n");
+        CLTWorldScene scene;
+        check(scene.Load(&fm, "WORLDS\\T01S03.DAT"), "the world loads");
+        const float aP[3] = { -864.0f, -56.0f, -2016.0f };
+        const float eP[3] = { -864.0f, -36.0f, -2016.0f + 150.0f };
+        // 0 hidden, 1 black, 2 orange, 3 every model half red
+        std::vector<unsigned char> sw[4], gp[4];
+        for (int c = 0; c < 4; ++c)
+        {
+            ColXform x; x.m_sWho = "Course1Light"; x.m_bOn = (c != 0); x.m_bHide = (c == 0);
+            x.m_C[0] = x.m_C[1] = x.m_C[2] = 0.0f;
+            if (c == 2) { x.m_C[0] = 1.0f; x.m_C[1] = 0.5f; }
+            if (c == 3) { x.m_sWho.clear(); x.m_C[0] = 0.5f; }
+            sw[c].assign((size_t)W*H*4, 0); gp[c].assign((size_t)W*H*4, 0);
+            scene.Render(&sw[c][0], &depth[0], W, H, eP, aP, 1.2f, &x);
+            scene.RenderMetalOffscreen(&gp[c][0], W, H, eP, aP, 1.2f, &x);
+        }
+        long long nBlack[2] = { 0, 0 }, nR[2] = { 0, 0 }, nB[2] = { 0, 0 }, nDark[2] = { 0, 0 }, nGB[2] = { 0, 0 };
+        double dAgree[2] = { 0, 0 }, dRed = 0;
+        for (size_t i = 0; i < sw[0].size(); i += 4)
+        {
+            for (int r = 0; r < 2; ++r)
+            {
+                const std::vector<unsigned char>* p = r ? gp : sw;
+                for (int k = 0; k < 3; ++k)
+                {
+                    nBlack[r] += abs((int)p[1][i+k] - (int)p[0][i+k]) > 1;
+                    nDark[r]  += (int)p[2][i+k] - (int)p[0][i+k] < -1;
+                }
+                nR[r]  += (int)p[2][i]   - (int)p[0][i]   > 20;
+                nB[r]  += (int)p[2][i+2] - (int)p[0][i+2] > 1;
+                nGB[r] += p[3][i+1] > 1 || p[3][i+2] > 1;
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                dAgree[0] += abs((int)gp[2][i+k] - (int)sw[2][i+k]);
+                dAgree[1] += abs((int)gp[3][i+k] - (int)sw[3][i+k]);
+            }
+            dRed += sw[3][i];
+        }
+        const double n = (double)W * H * 3;
+        printf("        black: %lld / %lld channels differ from no sign; orange lights %lld / %lld pixels red, %lld / %lld blue, darkens %lld / %lld; renderers differ by %.2f, all red by %.2f (%lld / %lld pixels not red, mean red %.1f)\n",
+               nBlack[0], nBlack[1], nR[0], nR[1], nB[0], nB[1], nDark[0], nDark[1],
+               dAgree[0] / n, dAgree[1] / n, nGB[0], nGB[1], dRed * 3.0 / n);
+        check(nBlack[0] == 0 && nBlack[1] == 0, "coloured black, the sign adds nothing");
+        check(nR[0] > 300 && nR[1] > 300, "coloured orange, it lights up, on both");
+        check(nB[0] == 0 && nB[1] == 0 && nDark[0] == 0 && nDark[1] == 0, "in that colour only, and never darkens");
+        check(dAgree[0] / n < 2.0, "and both draw the same");
+        check(nGB[0] * 50 < (long long)W * H && nGB[1] * 50 < (long long)W * H && dRed * 3.0 / n > 5.0 && dAgree[1] / n < 2.0,
+              "an ordinary (lightmapped) object takes its colour too, on both");
+    }
+
+    // ⚠️ ...and M11S01's "Pink Space Lounge", added light from an ANIMATED
+    // sprite whose alpha is empty: blended by it, the sign was never seen, and
+    // copied once per sprite it would stand on one frame.
+    {
+        printf("        WORLDS\\M11S01.DAT, the neon sign:\n");
+        CLTWorldScene scene;
+        check(scene.Load(&fm, "WORLDS\\M11S01.DAT"), "the world loads");
+        struct HideXform : ILTWorldModelXform
+        {
+            bool GetModelTransform(const std::string&, float*) const override { return false; }
+            bool IsModelHidden(const std::string& n) const override { return n == "neonsign"; }
+        } hide;
+        const float aP[3] = { 48.0f, 80.0f, 2424.0f }, eP[3] = { 48.0f, 120.0f, 2624.0f };
+        // 0 no sign, 1 the sign at 0.3 s, 2 at 1.2 s
+        std::vector<unsigned char> sw[3], gp[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            LTWorldSetSpriteClock(c == 2 ? 1.2 : 0.3);
+            sw[c].assign((size_t)W*H*4, 0); gp[c].assign((size_t)W*H*4, 0);
+            scene.Render(&sw[c][0], &depth[0], W, H, eP, aP, 1.2f, c ? 0 : &hide);
+            scene.RenderMetalOffscreen(&gp[c][0], W, H, eP, aP, 1.2f, c ? 0 : &hide);
+        }
+        LTWorldSetSpriteClock(0.0);
+        long long nLit[2] = { 0, 0 }, nMoved[2] = { 0, 0 }; double dAgree = 0;
+        for (size_t i = 0; i < sw[0].size(); i += 4)
+        {
+            nLit[0] += (int)sw[1][i] - (int)sw[0][i] > 40;    nLit[1] += (int)gp[1][i] - (int)gp[0][i] > 40;
+            nMoved[0] += abs((int)sw[2][i] - (int)sw[1][i]) > 40; nMoved[1] += abs((int)gp[2][i] - (int)gp[1][i]) > 40;
+            for (int k = 0; k < 3; ++k) dAgree += abs((int)gp[2][i+k] - (int)sw[2][i+k]);
+        }
+        const double n = (double)W * H * 3;
+        printf("        the sign lights %lld / %lld pixels, %lld / %lld change with its frame; renderers differ by %.2f\n",
+               nLit[0], nLit[1], nMoved[0], nMoved[1], dAgree / n);
+        check(nLit[0] > 200 && nLit[1] > 200, "the neon sign is seen, though its alpha is empty");
+        check(nMoved[0] > 200 && nMoved[1] > 200 && dAgree / n < 2.0, "and changes frame, on both alike");
     }
 
     // ---- A ROTATABLE SPRITE LIES IN ITS OWN PLANE (HANDOVER 5em) -------- //

@@ -626,10 +626,13 @@ public:
     // LTWorldModelAlpha below. Default: none (walk mode has no server).
     virtual bool GetModelAlpha(const std::string& /*sName*/, float* /*pAlpha*/) const { return false; }
 
-    // ⚠️ ITS OBJECT'S TINT, for a model drawn as added light (SkyDraw::m_bAdd):
-    // that blend is ONE/ONE and never looks at the alpha, so the colour is what
-    // fades it. One grey value, 0..1; the lens flares set all three alike.
-    virtual float GetModelTint(const std::string& /*sName*/) const { return 1.0f; }
+    // ⚠️ ITS OBJECT'S COLOUR (SetObjectColor), 0..1 each. The original
+    // multiplies every vertex colour of a world model by it
+    // (r_SetupWMColorScale, nolfsrc world.md 2.4) -- the game's Controllers
+    // light signs, signal lamps and shooting-range targets with nothing else,
+    // and the client fades the sun and moon flares by it. True only when it is
+    // not white; then *pRGB3 is it. Default: white (walk mode has no server).
+    virtual bool GetModelColor(const std::string& /*sName*/, float* /*pRGB3*/) const { return false; }
 
     // ⚠️ DOES ITS OBJECT ASK NOT TO BE FOGGED (FLAG_FOGDISABLE)? Moons, their
     // flares and some clouds do: M07S02's sky fog is solid from the first unit,
@@ -1195,6 +1198,31 @@ private:
     const std::vector<int>* BuildBackToFrontOrder(const LTWorldModelHeader& m,
                                                   const float* pEye3);
 
+    // ⚠️ THE OBJECT COLOUR (ILTWorldModelXform::GetModelColor) of the model
+    // DrawModel is about to draw, multiplied into every vertex colour. Set
+    // before a model's draws and put back to white after them. bTinted says
+    // whether the model has one at all: the GPU's static world cannot hold it.
+    // LT_NOBRUSHCOLOR=1 = world objects drawn white whatever their colour, and
+    // additive ones blended by alpha (old; the sky keeps its own switch).
+    struct ModelTint
+    {
+        ModelTint(CLTWorldScene& s, const LTWorldModelHeader& M, const ILTWorldModelXform* pXform);
+        ~ModelTint() { m_S.m_bTint = false; }
+        CLTWorldScene& m_S;
+    };
+    static bool         ModelTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform,
+                                    float* pRGB3);
+    // The same, but false under LT_NOBRUSHCOLOR=1 -- what the world passes ask.
+    static bool         BrushTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform,
+                                    float* pRGB3);
+    // ⚠️ DRAWN AS ADDED LIGHT (ONE/ONE, unfogged, whole, in the translucent
+    // pass): the FIRST polygon's surface is translucent and additive, 0x8 and
+    // 0x80000 (r_DrawTranslucentWorldModel). 41 lamps and signs of the
+    // training levels, M11S01's neon signs and force fields.
+    static bool         ModelAdditive(const LTWorldModelHeader& M);
+    bool                m_bTint = false;
+    float               m_fTint[3] = { 1.0f, 1.0f, 1.0f };
+
     // Does this model carry any SURF_TRANSPARENT surface at all? Almost none
     // do, and pass 4 skips the whole model when the answer is no.
     bool                HasBlendedSurface(const LTWorldModelHeader& m) const;
@@ -1349,6 +1377,9 @@ private:
         // (0x80000) -- flares, M11's sun, M12S03's Clouds2 (nolfsrc world.md
         // 2.5, 3.3; LT_NOSKYADD=1 = blended by alpha, old).
         bool                            m_bNoFog;
+        // Its object's colour (GetModelColor), white when it has none.
+        bool                            m_bTint = false;
+        float                           m_fTint[3] = { 1.0f, 1.0f, 1.0f };
     };
     void                SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out);
     std::map<std::string, CachedTex*>       m_Textures;

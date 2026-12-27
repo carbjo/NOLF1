@@ -1665,6 +1665,12 @@ const LT3DTexture* CLTWorldScene::GetSpriteTexture(const std::string& sName,
 
 const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName, float fAlpha, bool bAdd)
 {
+    // ⚠️ AN ANIMATED `.spr` SURFACE IS ITS FRAME OF THE MOMENT. The entry below
+    // is a copy, made once: keyed by the sprite's own name it stayed on the
+    // frame it was first asked for, and M11S01's neon signs stood still.
+    const std::string sNow = SpriteFrameNow(sName);
+    if (sNow != sName) return GetObjectAlphaTexture(sNow, fAlpha, bAdd);
+
     const std::string sKey = sName + (bAdd ? "|objadd" : "|objalpha");
 
     CachedTex* pC = 0;
@@ -2712,6 +2718,7 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
             if (b) { printf("[LT3D] LT_SKYFOGALL=1 -- sky objects with FLAG_FOGDISABLE fogged all the same (old)\n"); fflush(stdout); }
             return b; }();
         d.m_bNoFog = !s_bFogAll && pXform && pXform->IsModelUnfogged(M.m_sName);
+        d.m_bTint = ModelTinted(M, pXform, d.m_fTint);
         d.m_Tex.assign(M.m_Textures.size(), (const LT3DTexture*)0);
         static const bool s_bNoAdd = []() {
             const bool b = (getenv("LT_NOSKYADD") != 0);
@@ -2721,10 +2728,9 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
         const unsigned int nSurf = M.m_Surfaces.empty() ? 0u : M.m_Surfaces[0].m_nFlags;
         if (!s_bNoAdd && (nSurf & 0x8u) && (nSurf & 0x80000u))
         {
-            const float fTint = pXform ? pXform->GetModelTint(M.m_sName) : 1.0f;
-            if (!(fTint > 0.0f)) continue;
+            if (d.m_bTint && !(d.m_fTint[0] > 0.0f || d.m_fTint[1] > 0.0f || d.m_fTint[2] > 0.0f)) continue;
             for (size_t k = 0; k < M.m_Textures.size(); ++k)
-                d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], fTint, true);
+                d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], 1.0f, true);
             d.m_ePass = kPassAll; d.m_bOrdered = true; d.m_bNoFog = true;
             out.push_back(d);
         }
@@ -4551,6 +4557,47 @@ bool CLTWorldScene::GetSpawn(float* pPos3, float* pYaw) const
 //
 // ⚠️ The scratch vectors are MEMBERS, reused every frame. Allocating 5,000
 // pairs per model per frame would hand back a slice of what the ordering wins.
+namespace
+{
+    bool NoBrushColor()
+    {
+        static const bool b = []() {
+            const bool v = (getenv("LT_NOBRUSHCOLOR") != 0);
+            if (v) { printf("[LT3D] LT_NOBRUSHCOLOR=1 -- world objects drawn without their object's colour or added light (old)\n"); fflush(stdout); }
+            return v; }();
+        return b;
+    }
+}
+
+bool CLTWorldScene::ModelTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform, float* pRGB3)
+{
+    float c[3] = { 1.0f, 1.0f, 1.0f };
+    if (!pXform || !pXform->GetModelColor(M.m_sName, c)) return false;
+    for (int k = 0; k < 3; ++k) pRGB3[k] = c[k] > 1.0f ? 1.0f : (c[k] > 0.0f ? c[k] : 0.0f);
+    return true;
+}
+
+CLTWorldScene::ModelTint::ModelTint(CLTWorldScene& s, const LTWorldModelHeader& M, const ILTWorldModelXform* pXform)
+    : m_S(s)
+{
+    s.m_bTint = BrushTinted(M, pXform, s.m_fTint);
+}
+
+bool CLTWorldScene::BrushTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform, float* pRGB3)
+{
+    return !NoBrushColor() && ModelTinted(M, pXform, pRGB3);
+}
+
+bool CLTWorldScene::ModelAdditive(const LTWorldModelHeader& M)
+{
+    if (NoBrushColor() || M.m_Polys.empty()) return false;
+    const unsigned int n = M.m_Polys[0].m_nSurface;
+    if (n >= M.m_Surfaces.size()) return false;
+    const unsigned int f = M.m_Surfaces[n].m_nFlags;
+    return (f & kSURF_TRANSPARENT) && (f & 0x80000u);
+}
+
+
 bool CLTWorldScene::HasBlendedSurface(const LTWorldModelHeader& M) const
 {
     for (size_t i = 0; i < M.m_Surfaces.size(); ++i)
@@ -4890,6 +4937,9 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
                     tri[v].m_G = pv.m_RGB[1] * ls;
                     tri[v].m_B = pv.m_RGB[2] * ls;
                 }
+                // ...times the object's colour, whichever of the three it was
+                // (mr_DrawPoly; see ModelTint).
+                if (m_bTint) { tri[v].m_R *= m_fTint[0]; tri[v].m_G *= m_fTint[1]; tri[v].m_B *= m_fTint[2]; }
             }
             if (!bOK) continue;
 
@@ -6311,8 +6361,11 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
             t.m_bFog = m_FogSky.m_bOn && !D.m_bNoFog;
+            m_bTint = D.m_bTint;
+            for (int k = 0; k < 3; ++k) m_fTint[k] = D.m_fTint[k];
             DrawModel(t, pM, *D.m_pModel, D.m_Tex, st,
                       D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, sc) : 0, 0, D.m_ePass);
+            m_bTint = false;
             if (D.m_bLast) LT3D::ClearDepth(t);
         }
         t.m_bFog = false;
@@ -6389,8 +6442,10 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         if (!Drawable(mdl[i], pXform)) continue;
         // ⚠️ Translucent by its OBJECT's alpha (5cf): pass 4 draws all of it.
         { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }
+        if (ModelAdditive(mdl[i])) continue;      // ...and so is added light
 
         const LTWorldModelHeader& M = mdl[i];
+        const ModelTint tint(*this, M, pXform);
         std::vector<const LT3DTexture*> tex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
             tex[k] = GetTexture(M.m_Textures[k]);
@@ -6843,12 +6898,15 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
         if (bObjAlpha && fObjAlpha <= 0.0f) continue;
         if (!bObjAlpha && !HasBlendedSurface(M)) continue;  // the overwhelming majority
+        const bool bAdd = ModelAdditive(M);
+        const ModelTint tint(*this, M, pXform);
 
         // ⚠️ The BLENDED variant of each texture -- a different cache entry
         // from the one pass 2 used. See GetTexture.
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
-            btex[k] = bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
+            btex[k] = bAdd      ? GetObjectAlphaTexture(M.m_Textures[k], 1.0f, true)
+                    : bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
                                 : GetTexture(M.m_Textures[k], true);
 
         float Local[16], ModelMVP[16];
@@ -6859,8 +6917,11 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             pUse = ModelMVP;
         }
 
+        const bool bFogWas = t.m_bFog;
+        if (bAdd) t.m_bFog = false;
         DrawModel(t, pUse, M, btex, st, BuildBackToFrontOrder(M, pEye3),
-                  0, bObjAlpha ? kPassAll : kPassBlended);
+                  0, bObjAlpha || bAdd ? kPassAll : kPassBlended);
+        t.m_bFog = bFogWas;
     }
 
     // ---- pass 5: TRANSLUCENT MODELS ------------------------------------- //
