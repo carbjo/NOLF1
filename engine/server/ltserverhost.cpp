@@ -1841,6 +1841,9 @@ namespace
 
     unsigned g_nServerKeys = 0;
 
+    // ...and the same keys for the CLIENT's copies (LTServerHost_TakeClientKeys).
+    std::vector<LTServerClientKey> g_ClientKeys;
+
     static void SendKeysFor(SRec* p, const void* pId, int nAnim, float fStart, bool bLoop,
                             const CLTABCModel* pModel)
     {
@@ -1927,6 +1930,13 @@ namespace
                 ArgList args;
                 args.argv = parse.m_Args;
                 args.argc = parse.m_nArgs;
+                if (g_ClientKeys.size() < 512)
+                {
+                    LTServerClientKey ck;
+                    ck.m_hServer = (void*)p;
+                    ck.m_Args.assign(parse.m_Args, parse.m_Args + parse.m_nArgs);
+                    g_ClientKeys.push_back(ck);
+                }
                 p->m_pGame->EngineMessageFn(MID_MODELSTRINGKEY, &args, 0.0f);
                 ++g_nServerKeys;
                 if (p->m_bDead || !p->m_pGame) return;
@@ -8322,4 +8332,11 @@ bool LTServerHost_GameConVarFloat(const char* pName, float* pValue)
     if (!v) return false;
     if (pValue) *pValue = v->m_bHasFloat ? v->m_fValue : (float)atof(v->m_sValue.c_str());
     return true;
+}
+
+// See ltserverhost.h.
+void LTServerHost_TakeClientKeys(std::vector<LTServerClientKey>& out)
+{
+    out.clear();
+    out.swap(g_ClientKeys);
 }

@@ -99,6 +99,19 @@ unsigned int    LTServerHost_ObjectsUpdated();
 unsigned int    LTServerHost_MessagesHandled();
 float           LTServerHost_Time();
 
+// ⚠️ THE ANIMATION KEYS CROSSED SINCE THE LAST CALL, FOR THE CLIENT'S COPIES.
+// The original's client plays the server's animations itself and tells the game
+// as they cross a key (IClientShell::OnModelKey); this client's copies do not
+// animate, so the server's own crossings are handed over instead. Everybody
+// else's footsteps (CCharacterFX) and the thud of a falling body (CBodyFX) are
+// played from these and nowhere else.
+struct LTServerClientKey
+{
+    void*                       m_hServer;
+    std::vector<std::string>    m_Args;
+};
+void            LTServerHost_TakeClientKeys(std::vector<LTServerClientKey>& out);
+
 // ⚠️ HAS THE GAME PAUSED THE SERVER (SS_PAUSED -- a menu, the pause key, a
 // message box)? While it has, the clock and the objects stand still.
 bool            LTServerHost_IsPaused();

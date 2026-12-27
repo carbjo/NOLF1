@@ -2236,6 +2236,22 @@ static bool LTHost_SFXAllowed(unsigned int nId)
                 if (b) { printf("[HOST] LT_NOSUNGLASSFX=1 -- mine and laser-trigger effects dropped (old)\n"); fflush(stdout); }
                 return b; }();
             if (!s_bNoSun) { allow.insert(40); allow.insert(39); }
+
+            // ⚠️ THREE MORE THE GATE HAD KEPT OUT (audit.py's `sfx:` check,
+            // 2026-12-27) -- silently, so nobody had missed them:
+            //   28 SFX_LIGHTNING_ID    electric arcs and lightning bolts, M05,
+            //                          M08S02, M09S03
+            //   33 SFX_SEARCHLIGHT_ID  the beam, its light and its glare, eight
+            //                          campaign levels (M08S02 lights Inge)
+            //   38 SFX_BODY_ID         the thud of a body hitting the ground
+            //                          (BodyFX.cpp:206) and its fade
+            // SFX_PLAYERVEHICLE_ID (42) stays out: CPlayerVehicleFX::Update
+            // does nothing in this game. LT_NOGATEDSFX=1 = dropped (says so).
+            static const bool s_bNoGated = []() {
+                const bool b = (getenv("LT_NOGATEDSFX") != 0);
+                if (b) { printf("[HOST] LT_NOGATEDSFX=1 -- lightning, searchlight and body effects dropped (old)\n"); fflush(stdout); }
+                return b; }();
+            if (!s_bNoGated) { allow.insert(28); allow.insert(33); allow.insert(38); }
         }
     }
 
@@ -2330,7 +2346,7 @@ static bool LTHost_DeliverToClient(CLTMessage* pMsg)
             if (!LTHost_SFXAllowed(pMsg->SFXId())) return false;
 
             void* hServer = LTServerHost_HandleOf(pMsg->m_pSFXObject);
-            void* hClient = LTReplicate_Ensure(hServer);
+            void* hClient = LTReplicate_Ensure(hServer, true);
             if (!hClient) return false;
             // LT_SFXTRACE=1 -- an attached effect delivered to a client object
             // that has already had one (LT2 delivers an object's effect once,
@@ -2408,9 +2424,9 @@ namespace
 
     void* Rep_CreateClient(unsigned int nType, const float* pPos3,
                            const float* pQuat4, unsigned int nFlags,
-                           const char* pFile)
+                           const char* pFile, bool bForEffect)
     {
-        return LTScene_CreateMirror(nType, pPos3, pQuat4, nFlags, pFile);
+        return LTScene_CreateMirror(nType, pPos3, pQuat4, nFlags, pFile, bForEffect);
     }
 
     // ⚠️ THE GAME IS TOLD BEFORE ITS OBJECT GOES -- the reference's
@@ -2978,6 +2994,39 @@ static void LTHost_GodTick(int nFrame)
         LTMessage_End(pCheat, MESSAGE_GUARANTEED);
         printf("[GOD] frame %d: god mode toggled (MID_PLAYER_CHEAT, CHEAT_GOD)\n", nFrame);
         fflush(stdout);
+    }
+}
+
+// ⚠️ EVERYBODY'S FOOTSTEPS BUT YOUR OWN, AND THE THUD OF A BODY (2026-12-27).
+// Both are played by the client's game when an animation crosses a key
+// (CharacterFX.cpp:1446, BodyFX.cpp:206), and the client's copies of the
+// server's models do not animate -- so enemies walked in silence. The keys the
+// server crossed this frame go to each copy that asked (CF_NOTIFYMODELKEYS,
+// 1<<1). After the sync, so the copy stands where the foot falls.
+// LT_NOCLIENTKEYS=1 = none delivered (old; says so).
+static void LTHost_DeliverServerKeys(IClientShell* pShell, bool bWorldStarted)
+{
+    static std::vector<LTServerClientKey> keys;
+    LTServerHost_TakeClientKeys(keys);
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOCLIENTKEYS") != 0);
+        if (b) { printf("[HOST] LT_NOCLIENTKEYS=1 -- other characters' footsteps and body falls silent (old)\n"); fflush(stdout); }
+        return b; }();
+    if (s_bOff || bWorldStarted || !pShell) return;     // the old world's keys
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        void* hClient = LTReplicate_Find(keys[i].m_hServer);
+        if (!hClient || !(LTScene_GetClientFlags(hClient) & 2u)) continue;
+        std::vector<char*> argv;
+        for (size_t k = 0; k < keys[i].m_Args.size(); ++k)
+            argv.push_back((char*)keys[i].m_Args[k].c_str());
+        if (argv.empty()) continue;
+        ArgList args;
+        args.argv = &argv[0];
+        args.argc = (int)argv.size();
+        static const bool s_bTrace = (getenv("LT_KEYTRACE") != 0);
+        if (s_bTrace) { printf("[MKEY] server's: %s\n", argv[0]); fflush(stdout); }
+        pShell->OnModelKey((HLOCALOBJ)hClient, &args);
     }
 }
 
@@ -4232,6 +4281,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                     // which is invisible standing still and very visible on a
                     // camera move -- which is exactly what this is for.
                     LTReplicate_Sync();
+                    LTHost_DeliverServerKeys(pShell, bWorldStarted);
 
                     // ⚠️ MIRROR THE SERVER'S PLAYER ONTO THE CLIENT'S.
                     // The server owns where the player is; the client's copy is

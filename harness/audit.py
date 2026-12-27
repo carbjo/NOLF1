@@ -17,7 +17,9 @@
 #              class in every shipped level (auditlevels.cpp), against the ones
 #              the port's source names.
 #   2. RUNS    every level loaded headless, collecting the engine calls the
-#              game made that are still stubs (the LTSTUB census, ltstub.h).
+#              game made that are still stubs (the LTSTUB census, ltstub.h),
+#              and the special effects the server sent that never reached the
+#              client (sfx:, from LT_MSGTRACE).
 #   3. CODE    engine calls and SDK constants the game's source uses that the
 #              engine's source does not have. Covers what a run at the start
 #              of a level cannot reach.
@@ -37,6 +39,7 @@
 #   `ignore` hides a finding (with its reason on record), `todo` lists it as a
 #   confirmed gap. Anything not in the file is NEW and comes first. An entry
 #   whose finding has gone is reported as stale, so the file cannot rot.
+#   An <id> may end in `*` for a whole group; an exact line wins over it.
 #
 # USAGE
 #   audit.py [--jobs N] [--updates N] [--only TEXT] [--no-runs]
@@ -187,12 +190,12 @@ def audit_data(rows, src):
 
 def run_level(world, app, data, updates, out):
     """Loads one level headless: (world, problem or None, stubs, implemented
-    calls, Win32 stubs, classes the server could not make)."""
+    calls, Win32 stubs, classes the server could not make, effects dropped)."""
     tag = re.sub(r'[^A-Za-z0-9]+', '_', world)
     rec, log = (os.path.join(out, 'runs', tag + e) for e in ('.rec', '.log'))
     env = {k: v for k, v in os.environ.items() if not k.startswith('LT_')}
     env.update(NOLF_GAME_DIR=data, NOLF_SERVER=os.path.join(app, 'libnolfobject.dylib'),
-               LT_STUB_QUIET='1', LT_REALTIME='0', LT_METAL='1', LT_SCREEN='320x240',
+               LT_STUB_QUIET='1', LT_REALTIME='0', LT_METAL='1', LT_SCREEN='320x240', LT_MSGTRACE='1',
                LT_RECORD=rec, LT_UPDATES=str(updates), LT_CONSOLE='Record "%s" demo' % world,
                # Walk, jump, crouch and fire a little: a call only a moving
                # player reaches is still one the game makes.
@@ -224,7 +227,9 @@ def run_level(world, app, data, updates, out):
     # ⚠️ Asked of the RUN, not of the source: the AI classes are made by macros
     # (AIUtils.h) and no search finds their names.
     classes = set(re.findall(r'\[SRVOBJ\] no class "([^"]+)"', text))
-    return world, problem, stub, impl, compat, classes
+    # An effect nobody received draws nothing and says nothing.
+    sfx = set(re.findall(r'\[MSG\] sfx \(\w+\) +id (\d+) .*DROPPED', text))
+    return world, problem, stub, impl, compat, classes, sfx
 
 
 def run_levels(worlds, app, data, updates, jobs, out):
@@ -233,10 +238,16 @@ def run_levels(worlds, app, data, updates, jobs, out):
         return list(ex.map(lambda w: run_level(w, app, data, updates, out), worlds))
 
 
+def sfx_names():
+    text = open(os.path.join(ROOT, 'NOLF', 'Shared', 'SFXMsgIds.h'), encoding='latin-1').read()
+    return {n: name for name, n in re.findall(r'^#define\s+(SFX_\w+_ID)\s+(\d+)', text, re.M)}
+
+
 def audit_runs(results, calls):
     w = collections.defaultdict(set)
+    names = sfx_names()
     out = []
-    for world, problem, stub, _, compat, classes in results:
+    for world, problem, stub, _, compat, classes, sfx in results:
         if problem:
             out.append(Finding('run:' + world, 'the headless run failed: ' + problem, {world}, 1, ''))
         for s in stub:
@@ -245,12 +256,15 @@ def audit_runs(results, calls):
             w['win32:' + s].add(world)
         for s in classes:
             w['class:' + s].add(world)
+        for s in sfx:
+            w['sfx:' + names.get(s, s)].add(world)
     for k, worlds in w.items():
         kind, name = k.split(':', 1)
         sites = calls.get(name, [])
         what = {'call': 'the game calls it, the port has no code for it',
                 'win32': 'Windows call with no code behind it',
-                'class': 'object placed in the level, its class does not exist'}[kind]
+                'class': 'object placed in the level, its class does not exist',
+                'sfx': 'the server sends this effect, the client never gets it'}[kind]
         out.append(Finding(k, what, worlds, len(sites), sites[0] if sites else ''))
     return out
 
@@ -429,6 +443,17 @@ def read_triage(path):
     return out
 
 
+def apply_patterns(triage, ids):
+    """Gives every id a `*` line covers that line's verdict. A pattern that
+    covers nothing stays, and is reported as stale."""
+    for pat in [t for t in triage if t.endswith('*')]:
+        hit = [i for i in ids if i.startswith(pat[:-1])]
+        for i in hit:
+            triage.setdefault(i, triage[pat])
+        if hit:
+            del triage[pat]
+
+
 def table(f, items, why=None):
     f.write('| Finding | What | Campaign levels | Multiplayer | Uses | Example |%s\n' % (' Why |' if why else ''))
     f.write('|---|---|--:|--:|--:|---|%s\n' % ('---|' if why else ''))
@@ -514,6 +539,7 @@ def main():
     triage = read_triage(os.path.join(HERE, 'audit_triage.txt'))
     findings.sort(key=lambda x: (-len(campaign(x.worlds)), -len(x.worlds), -x.uses, x.id))
     ids = {x.id for x in findings}
+    apply_patterns(triage, ids)
     new = [x for x in findings if x.id not in triage]
     todo = [x for x in findings if triage.get(x.id, ('',))[0] == 'todo']
     ignored = [x for x in findings if triage.get(x.id, ('',))[0] == 'ignore']
@@ -521,7 +547,7 @@ def main():
     stale = [i for i in triage if i not in ids] if results and not a.only and a.nolfsrc else []
 
     path = os.path.join(a.out, 'report.md')
-    data_kinds = ('surfflag', 'effect', 'texcmd', 'badtex', 'badworld', 'class', 'run', 'call', 'win32')
+    data_kinds = ('surfflag', 'effect', 'texcmd', 'badtex', 'badworld', 'class', 'run', 'call', 'win32', 'sfx')
     with open(path, 'w') as f:
         f.write('# Audit: what the game asks for and the port never answers\n\n')
         f.write('%d levels read, %d run. %d confirmed gaps, %d new findings, %d ignored with a reason.\n\n' % (

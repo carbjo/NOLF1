@@ -586,6 +586,16 @@ public:
     // model that must be drawn that way; then every pass handles it with
     // LTWorldModelAlpha below. Default: none (walk mode has no server).
     virtual bool GetModelAlpha(const std::string& /*sName*/, float* /*pAlpha*/) const { return false; }
+
+    // ⚠️ ITS OBJECT'S TINT, for a model drawn as added light (SkyDraw::m_bAdd):
+    // that blend is ONE/ONE and never looks at the alpha, so the colour is what
+    // fades it. One grey value, 0..1; the lens flares set all three alike.
+    virtual float GetModelTint(const std::string& /*sName*/) const { return 1.0f; }
+
+    // ⚠️ DOES ITS OBJECT ASK NOT TO BE FOGGED (FLAG_FOGDISABLE)? Moons, their
+    // flares and some clouds do: M07S02's sky fog is solid from the first unit,
+    // and with the flag unread neither was ever seen. Read by the sky pass.
+    virtual bool IsModelUnfogged(const std::string& /*sName*/) const { return false; }
 };
 
 // ⚠️ WHERE TRIANGLES GO. The software rasteriser is not the only possible
@@ -727,6 +737,11 @@ public:
                                     const ILTWorldModelXform* pXform = 0);
 
     const CLTWorld&     GetWorld() const { return m_World; }
+
+    // The sky box (SkyDef: its corners, and the box the eye moves in); false
+    // when the level sets none.
+    bool                GetSkyDef(float* pMin3, float* pMax3, float* pViewMin3, float* pViewMax3) const;
+
     // The light animations' run-time state is the one thing the game writes
     // here (ILTLightAnim, ltworldscene.cpp -- HANDOVER 5fe).
     std::vector<LTWorldLightAnim>& GetLightAnims() { return m_World.GetLightAnims(); }
@@ -1036,7 +1051,9 @@ private:
     // ModelObjectAlpha's callers. The texel's alpha joins exactly as for an
     // ordinary sprite (GetSpriteTexture): a varying channel multiplies, a
     // constant one folds into the constant.
-    const LT3DTexture*  GetObjectAlphaTexture(const std::string& sName, float fAlpha);
+    // bAdd: the same, drawn as light added to what is there (ONE/ONE), with
+    // fAlpha as its strength and the texel's alpha unread.
+    const LT3DTexture*  GetObjectAlphaTexture(const std::string& sName, float fAlpha, bool bAdd = false);
 
     // The object alpha a world model is drawn with, from the server's xform
     // (ILTWorldModelXform::GetModelAlpha); false = drawn as before.
@@ -1201,6 +1218,8 @@ private:
     bool                                    m_bSkyDef = false;
     float                                   m_SkyViewMin[3] = { 0, 0, 0 };
     float                                   m_SkyViewMax[3] = { 0, 0, 0 };
+    float                                   m_SkyMin[3] = { 0, 0, 0 };     // its whole box: SkyDims
+    float                                   m_SkyMax[3] = { 0, 0, 0 };
     bool                IsSkyModel(const LTWorldModelHeader* p) const
     {
         for (size_t i = 0; i < m_SkyModels.size(); ++i) if (m_SkyModels[i] == p) return true;
@@ -1226,6 +1245,11 @@ private:
         bool                            m_bHasLocal;
         float                           m_Local[16];
         bool                            m_bLast;
+        // Its object has FLAG_FOGDISABLE (LT_SKYFOGALL=1 = fogged, old), or it
+        // is drawn as ADDED LIGHT: the first surface has SURF_ADDITIVE
+        // (0x80000) -- flares, M11's sun, M12S03's Clouds2 (nolfsrc world.md
+        // 2.5, 3.3; LT_NOSKYADD=1 = blended by alpha, old).
+        bool                            m_bNoFog;
     };
     void                SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out);
     std::map<std::string, CachedTex*>       m_Textures;

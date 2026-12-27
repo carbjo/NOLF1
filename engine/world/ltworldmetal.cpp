@@ -775,6 +775,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
             batch.SetMVP(pM);
             batch.SetOrdered(D.m_bOrdered);
+            LTMetal_SetFog(m_FogSky.m_bOn && !D.m_bNoFog, m_FogSky.m_fNear, m_FogSky.m_fFar, m_FogSky.m_RGB);
             DrawModel(dummy, pM, *D.m_pModel, D.m_Tex, st,
                       D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, c) : 0, &batch, D.m_ePass);
             batch.Flush(m_MetalTex);

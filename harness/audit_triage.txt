@@ -25,7 +25,7 @@ surfflag:0x8000                     todo  PANNINGSKY: drifting cloud shadows on 
 call:ILTClient::SetGlobalPanTexture todo  the cloud shadows' texture, see surfflag:0x8000
 call:ILTClient::SetGlobalPanInfo    todo  the cloud shadows' movement, see surfflag:0x8000
 const:GLOBALPAN_SKYSHADOW           todo  see surfflag:0x8000
-surfflag:0x80000                    todo  ADDITIVE: a translucent brush whose first surface has it is added as light (world.md D). Moon flares, neon signs, clouds
+surfflag:0x80000                    todo  ADDITIVE: a translucent brush whose first surface has it is added as light (world.md D). Done for the sky (flares, suns, clouds); neon signs and other brushes in the level are not yet
 effect:rotate                       todo  smoke in M09S03. What it turns about is not settled by nolfsrc
 effect:warble                       todo  one multiplayer level, RUINS_DM
 
@@ -61,3 +61,56 @@ win32:SetWindowPos   ignore  the window and the mouse belong to ltwindow.mm
 texcmd:alpharef96    ignore  "AlphaRef96" without the space: GetAlphaRef (ltdtx.cpp) finds the number anyway
 texcmd:alpharaf      ignore  a typing error in one shipped texture
 class:DestructableRotatingDoor  ignore  no such class in the game's source or in nolfsrc; one door in M05S01
+
+# ---- second review, 2026-12-27. "Tried" = seen in a run of the game ----
+
+# The gate is LTHost_SFXAllowed in skeleton_host.cpp. With LT_SFXALLOW=all all
+# 30 affected levels loaded and ran 600 updates without a crash.
+sfx:SFX_PLAYERVEHICLE_ID   ignore  CPlayerVehicleFX::Update does nothing in this game: its two branches are commented out
+sfx:SFX_MINE_ID            ignore  M01S04 has three sets of mines and removes two at the start; these are the removed ones. (The engine reads the freed mine to find that out: LTServerHost_HandleOf)
+
+call:ILTCommon::GetObjectType        todo  on the server the answer is an unset variable. Tried: 9408 of 16905 answers were wrong about "is this a world model?", and 8176 of 15363 breakable objects got the wrong material (DestructibleModel.cpp:175). Also ground checks for AI and bodies (AIUtils.cpp:210) and bullet marks on doors (SurfaceFunctions.cpp:269), read only
+call:ILTModel::GetNode               todo  "Zzz" over sleepers, smoke puffs and the cigarette are made at the level's origin, not at the head (CharacterFX.cpp:929). Tried: T01S02, effect at (0 0 0), character at (148 56 -64)
+call:ILTModel::GetNodeTransform      todo  see call:ILTModel::GetNode
+call:ILTTransform::Difference        todo  a bullet mark on a door gets an unset offset (ServerMark.cpp:87). Hidden today by GetObjectType, will show once that is fixed. Read, not tried
+const:MID_PARENTATTACHMENTREMOVED    todo  things attached to an object are not told when it is removed, so marks and triggers can stay in the air (nolfsrc smgr.cpp:2554 sends it). Read, not tried
+call:ILTServer::RemoveObjectFromList todo  a door keeps removed objects in its attachment list (Door.cpp:1765). Read, not tried
+call:ILTModel::GetPiece              todo  the camera disabler and code decipherer stay in the hand after being placed (WeaponModel.cpp:2309). Read, not tried
+call:ILTModel::SetPieceHideStatus    todo  see call:ILTModel::GetPiece
+call:ILTClient::ClearInput           todo  keys held when a menu, cutscene or dialogue ends are not cleared. LTCommand_Clear (ltinput.cpp) exists, nothing connects it. Read, not tried
+call:ILTClient::GetPointShade        todo  small: the light through a bullet hole does not take the colour of the light there (WeaponFX.cpp:708). Read, not tried
+call:ILTClient::GetFileList          todo  small: the Custom levels list is always empty (FolderCustomLevel.cpp:47). Read, not tried
+call:ILTClient::FreeFileList         todo  see call:ILTClient::GetFileList
+call:ILTClient::GetWorldInfoString   todo  see call:ILTClient::GetFileList
+call:ILTServer::SetGlobalLightObject todo  sunlight on characters: 55 StaticSunLight objects, not applied to models (ltworldrender.cpp says NOT YET). Read, not tried
+call:ILTClient::SetGlobalLightDir    todo  see call:ILTServer::SetGlobalLightObject
+setting:ModelApplySun                todo  see call:ILTServer::SetGlobalLightObject
+const:FLAG_SHADOW                    todo  characters have no shadows, the Options setting does nothing. Off by default. Read, not tried
+setting:MaxModelShadows              todo  see const:FLAG_SHADOW
+setting:ModelShadow*                 todo  see const:FLAG_SHADOW
+setting:VFog*                        todo  height fog, used by M04S01 only. Read, not tried
+
+const:MID_CRUSH                      ignore  the game's own handler returns at once
+const:FLAG_REMOVEIFOUTSIDE           ignore  the game defines it and never gives it to an object
+const:OT_LINESYSTEM                  ignore  debug lines
+call:ILTClient::ClipSprite           ignore  only with MarksClip, which is off
+call:ILTClient::AddLine              ignore  debug lines
+call:ILTClient::RemoveLine           ignore  debug lines
+call:ILTClient::GetLineInfo          ignore  debug lines
+call:ILTClient::SetLineInfo          ignore  debug lines
+call:ILTServer::GetClassName         ignore  only a debug listing
+call:ILTModel::UpdateMainTracker     ignore  the engine moves the animations itself
+call:ILTClient::GetSConValueFloat    ignore  multiplayer settings
+call:ILTServer::GetClientPing        ignore  multiplayer
+call:ILTServer::KickClient           ignore  multiplayer
+call:ILTServer::GetTcpIpAddress      ignore  multiplayer
+call:ILTClient::InitNetworking       ignore  multiplayer
+call:ILTClient::GetServiceList       ignore  multiplayer
+call:ILTClient::FreeServiceList      ignore  multiplayer
+call:ILTClient::SelectService        ignore  multiplayer
+call:ILTClient::GetSessionList       ignore  multiplayer
+call:ILTClient::FreeSessionList      ignore  multiplayer
+call:ILTClient::AddInternetDriver    ignore  multiplayer
+call:ILTClient::RemoveInternetDriver ignore  multiplayer
+win32:GetAsyncKeyState               ignore  nothing in the game depends on it
+missing:*                            ignore  not in the original's data either

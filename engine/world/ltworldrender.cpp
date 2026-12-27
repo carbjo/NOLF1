@@ -1575,9 +1575,9 @@ const LT3DTexture* CLTWorldScene::GetSpriteTexture(const std::string& sName,
 //
 // ----------------------------------------------------------------------- //
 
-const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName, float fAlpha)
+const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName, float fAlpha, bool bAdd)
 {
-    const std::string sKey = sName + "|objalpha";
+    const std::string sKey = sName + (bAdd ? "|objadd" : "|objalpha");
 
     CachedTex* pC = 0;
     std::map<std::string, CachedTex*>::iterator it = m_Textures.find(sKey);
@@ -1596,8 +1596,20 @@ const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName
             pC->m_Tex = *pBase;
             pC->m_Tex.m_bAlphaTest = false;
             pC->m_Tex.m_bBlend     = true;
-            pC->m_Tex.m_nBlendOp   = 0;
-            if (pBase->m_pRGBA && pBase->m_Width > 0 && pBase->m_Height > 0)
+            pC->m_Tex.m_nBlendOp   = bAdd ? 1 : 0;
+            // ⚠️ ADDED LIGHT IS SHOWN BY ITS COLOUR, NOT ITS ALPHA. The flares'
+            // alpha channel is empty, so "shows nothing" -- measured on the
+            // alpha -- had DrawModel skip them; here it means all black.
+            if (bAdd)
+            {
+                bool bBlack = true;
+                const size_t nBytes = pBase->m_pRGBA && pBase->m_Width > 0 && pBase->m_Height > 0
+                                    ? (size_t)pBase->m_Width * pBase->m_Height * 4 : 0;
+                for (size_t q = 0; bBlack && q < nBytes; q += 4)
+                    if (pBase->m_pRGBA[q] | pBase->m_pRGBA[q + 1] | pBase->m_pRGBA[q + 2]) bBlack = false;
+                pC->m_Tex.m_bFullyTransparent = bBlack;
+            }
+            if (!bAdd && pBase->m_pRGBA && pBase->m_Width > 0 && pBase->m_Height > 0)
             {
                 const size_t nBytes = (size_t)pBase->m_Width * pBase->m_Height * 4;
                 const unsigned char n0 = pBase->m_pRGBA[3];
@@ -2490,6 +2502,8 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
                     {
                         const LTWorldProperty* pP = obj[i].Find(kInner[k]);
                         const float t = pD->m_Vec[k] * (pP ? pP->m_fReal : 0.1f);
+                        m_SkyMin[k] = pos[k] - pD->m_Vec[k];
+                        m_SkyMax[k] = pos[k] + pD->m_Vec[k];
                         m_SkyViewMin[k] = pos[k] - t;
                         m_SkyViewMax[k] = pos[k] + t;
                     }
@@ -2576,6 +2590,18 @@ void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, floa
 }
 
 
+bool CLTWorldScene::GetSkyDef(float* pMin3, float* pMax3, float* pViewMin3, float* pViewMax3) const
+{
+    if (!m_bSkyDef) return false;
+    for (int k = 0; k < 3; ++k)
+    {
+        pMin3[k] = m_SkyMin[k];          pMax3[k] = m_SkyMax[k];
+        pViewMin3[k] = m_SkyViewMin[k];  pViewMax3[k] = m_SkyViewMax[k];
+    }
+    return true;
+}
+
+
 void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out)
 {
     out.clear();
@@ -2591,8 +2617,28 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
         d.m_pModel = &M;
         d.m_bHasLocal = pXform && pXform->GetModelTransform(M.m_sName, d.m_Local);
         d.m_bLast = false;
+        static const bool s_bFogAll = []() {
+            const bool b = (getenv("LT_SKYFOGALL") != 0);
+            if (b) { printf("[LT3D] LT_SKYFOGALL=1 -- sky objects with FLAG_FOGDISABLE fogged all the same (old)\n"); fflush(stdout); }
+            return b; }();
+        d.m_bNoFog = !s_bFogAll && pXform && pXform->IsModelUnfogged(M.m_sName);
         d.m_Tex.assign(M.m_Textures.size(), (const LT3DTexture*)0);
-        if (bObjAlpha)
+        static const bool s_bNoAdd = []() {
+            const bool b = (getenv("LT_NOSKYADD") != 0);
+            if (b) { printf("[LT3D] LT_NOSKYADD=1 -- additive sky objects blended by alpha (old)\n"); fflush(stdout); }
+            return b; }();
+        // Translucent (0x8) and additive (0x80000), read off the first surface.
+        const unsigned int nSurf = M.m_Surfaces.empty() ? 0u : M.m_Surfaces[0].m_nFlags;
+        if (!s_bNoAdd && (nSurf & 0x8u) && (nSurf & 0x80000u))
+        {
+            const float fTint = pXform ? pXform->GetModelTint(M.m_sName) : 1.0f;
+            if (!(fTint > 0.0f)) continue;
+            for (size_t k = 0; k < M.m_Textures.size(); ++k)
+                d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], fTint, true);
+            d.m_ePass = kPassAll; d.m_bOrdered = true; d.m_bNoFog = true;
+            out.push_back(d);
+        }
+        else if (bObjAlpha)
         {
             for (size_t k = 0; k < M.m_Textures.size(); ++k)
                 d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha);
@@ -5583,6 +5629,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             float LM[16];
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
+            t.m_bFog = m_FogSky.m_bOn && !D.m_bNoFog;
             DrawModel(t, pM, *D.m_pModel, D.m_Tex, st,
                       D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, sc) : 0, 0, D.m_ePass);
             if (D.m_bLast) LT3D::ClearDepth(t);

@@ -362,6 +362,61 @@ int main(int argc, char** argv)
         }
     }
 
+    // ---- THE SKY'S OWN RULES: UNFOGGED OBJECTS, AND LIGHT ---------------- //
+    //
+    // ⚠️ M07S02's sky fog is solid from the first unit, and its clouds, sun and
+    // flare are the ones with FLAG_FOGDISABLE: with the flag unread the whole
+    // sky is one flat colour. Its flare's texture has an EMPTY alpha channel --
+    // read as "shows nothing", it was never drawn at all. Seen from high above
+    // the level, straight at the sun (yaw 40, pitch 30).
+    {
+        struct SkyXform : ILTWorldModelXform
+        {
+            bool m_bUnfogged; float m_fTint;
+            bool  GetModelTransform(const std::string&, float*) const override { return false; }
+            bool  IsModelUnfogged(const std::string& n) const override
+            { return m_bUnfogged && (n == "Clouds1" || n == "Moon" || n == "MoonFlare"); }
+            float GetModelTint(const std::string& n) const override { return n == "MoonFlare" ? m_fTint : 1.0f; }
+        };
+        printf("        WORLDS\\M07S02.DAT, the sky:\n");
+        CLTWorldScene scene;
+        check(scene.Load(&fm, "WORLDS\\M07S02.DAT"), "the world loads");
+        const float eP[3] = { 0.0f, 20000.0f, 0.0f };
+        const float aP[3] = { 0.5567f, 20000.5f, 0.6634f };
+        // The level's own numbers; in the game they arrive as console variables.
+        LTFogState fw, fs;
+        fs.m_bOn = true; fs.m_fNear = -1000.0f; fs.m_fFar = 100.0f;
+        fs.m_RGB[0] = 160.0f; fs.m_RGB[1] = 180.0f; fs.m_RGB[2] = 200.0f;
+        scene.SetFog(fw, fs);
+        // 0 every object fogged, 1 the flag read, 2 the flare turned off.
+        std::vector<unsigned char> sw[3], gp[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            SkyXform x; x.m_bUnfogged = (c != 0); x.m_fTint = (c == 2) ? 0.0f : 1.0f;
+            sw[c].assign((size_t)W*H*4, 0); gp[c].assign((size_t)W*H*4, 0);
+            scene.Render(&sw[c][0], &depth[0], W, H, eP, aP, 1.2f, &x);
+            scene.RenderMetalOffscreen(&gp[c][0], W, H, eP, aP, 1.2f, &x);
+        }
+        double dFog[2] = { 0, 0 }, dAgree = 0; long long nLit[2] = { 0, 0 }, nDark[2] = { 0, 0 };
+        for (size_t i = 0; i < sw[0].size(); i += 4)
+            for (int k = 0; k < 3; ++k)
+            {
+                dFog[0] += abs((int)sw[1][i+k] - (int)sw[0][i+k]);
+                dFog[1] += abs((int)gp[1][i+k] - (int)gp[0][i+k]);
+                dAgree  += abs((int)gp[1][i+k] - (int)sw[1][i+k]);
+                const int a = (int)sw[1][i+k] - (int)sw[2][i+k], b = (int)gp[1][i+k] - (int)gp[2][i+k];
+                nLit[0] += a > 4;  nLit[1] += b > 4;
+                nDark[0] += a < -2; nDark[1] += b < -2;
+            }
+        const double n = (double)W * H * 3;
+        printf("        the flag changes the picture by %.1f (software) %.1f (GPU); they differ by %.2f; the flare lights %lld / %lld channels, darkens %lld / %lld\n",
+               dFog[0] / n, dFog[1] / n, dAgree / n, nLit[0], nLit[1], nDark[0], nDark[1]);
+        check(dFog[0] / n > 5.0 && dFog[1] / n > 5.0, "an object that asks for no fog gets none, on both");
+        check(dAgree / n < 2.0, "and both draw the same sky");
+        check(nLit[0] > 1000 && nLit[1] > 1000, "the flare is seen, though its alpha is empty");
+        check(nDark[0] == 0 && nDark[1] == 0, "and only ever adds light");
+    }
+
     // ---- A ROTATABLE SPRITE LIES IN ITS OWN PLANE (HANDOVER 5em) -------- //
     //
     // ⚠️ GEOMETRY, SO THE TEST IS EDGE-ON. One sprite 120 units down M01S01's

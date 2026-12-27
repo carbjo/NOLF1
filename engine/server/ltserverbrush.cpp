@@ -14,6 +14,8 @@
 #include "ltserverobjects.h"
 #include "ltworld.h"
 #include "ltserverobj.h"
+#include "ltreplicate.h"
+#include "ltscene.h"
 #include "ltworldrender.h"
 #include "ltworldcollide.h"
 #include "lt3d.h"
@@ -87,6 +89,11 @@ namespace
     // alpha, for the visible brush objects drawn translucent by it. See
     // ILTWorldModelXform::GetModelAlpha and BrushAlphaOf. Usually empty.
     std::map<std::string, float>       g_Alpha;
+    // ...and the ones the game's CLIENT has tinted (ILTWorldModelXform::
+    // GetModelTint): the sun and moon flares.
+    std::map<std::string, float>       g_Tint;
+    // ...and the ones whose object has FLAG_FOGDISABLE (IsModelUnfogged).
+    std::set<std::string>              g_Unfogged;
 
     // LT_NOBRUSHALPHA=1 -- brushes ignore their object's alpha, as before.
     bool NoBrushAlpha()
@@ -228,6 +235,18 @@ namespace
             return true;
         }
 
+        bool IsModelUnfogged(const std::string& sName) const override
+        {
+            return g_Unfogged.count(sName) != 0;
+        }
+
+        float GetModelTint(const std::string& sName) const override
+        {
+            if (g_Tint.empty()) return 1.0f;
+            std::map<std::string, float>::const_iterator it = g_Tint.find(sName);
+            return it == g_Tint.end() ? 1.0f : it->second;
+        }
+
         bool GetModelTransform(const std::string& sName, float* pOut16) const override
         {
             for (size_t i = 0; i < g_Brushes.size(); ++i)
@@ -251,6 +270,8 @@ void LTServerBrush_Reset()
     g_BrushObjects.clear();
     g_Hidden.clear();
     g_Alpha.clear();
+    g_Tint.clear();
+    g_Unfogged.clear();
     g_Dyn.clear();
     g_bDynLive = false;
     g_nMoved = 0;
@@ -499,20 +520,47 @@ void LTServerBrush_Build(const CLTWorld& world)
 
 void LTServerBrush_UpdateVisibility()
 {
-    if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); return; }
+    if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); g_Tint.clear(); g_Unfogged.clear(); return; }
 
     std::set<std::string> visible;      // upper-case names of VISIBLE live objects
     std::map<std::string, float> alpha; // upper-case name -> alpha, translucent ones
+    std::map<std::string, float> tint;  // world-model name -> the client's tint
+    std::set<std::string> unfogged;     // world-model names
     LTServerHost_LiveObjects(g_Live);
     for (size_t i = 0; i < g_Live.size(); ++i)
     {
         const SRec* p = CLTServerObjects::FromHandle(g_Live[i]);
         if (p->m_Type != OT_WORLDMODEL && p->m_Type != OT_CONTAINER) continue;
         if (!(p->m_Flags & FLAG_VISIBLE)) continue;
+
+        // ⚠️ WHAT THE CLIENT DID TO ITS COPY COUNTS TOO. Drawing is the
+        // client's: CLensFlareFX hides its world model while the camera looks
+        // away and tints it by the angle when it does not, on the client's
+        // object only. A copy the game never touched changes nothing.
+        float col[4];
+        bool bTinted = false;
+        if (void* hClient = LTReplicate_Find((void*)p))
+        {
+            unsigned int nFlags = 0;
+            if (LTScene_GetGameFlags(hClient, &nFlags) && !(nFlags & FLAG_VISIBLE)) continue;
+            bTinted = LTScene_GetGameColor(hClient, col);
+        }
         visible.insert(Upper(p->m_sName));
+        if (bTinted || (p->m_Flags & FLAG_FOGDISABLE))
+        {
+            std::map<std::string, std::string>::const_iterator m = g_BrushObjects.find(Upper(p->m_sName));
+            if (m != g_BrushObjects.end() && (p->m_Flags & FLAG_FOGDISABLE)) unfogged.insert(m->second);
+            if (m != g_BrushObjects.end() && bTinted)
+            {
+                const float t = (col[0] + col[1] + col[2]) * (1.0f / 3.0f);
+                tint[m->second] = t > 1.0f ? 1.0f : (t > 0.0f ? t : 0.0f);
+            }
+        }
         float a;
         if (!NoBrushAlpha() && BrushAlphaOf(p, &a)) alpha[Upper(p->m_sName)] = a;
     }
+    g_Tint.swap(tint);
+    g_Unfogged.swap(unfogged);
 
     // The alpha by WORLD-MODEL name, which is what the renderers ask with.
     // LT_BRUSHTRACE=1 prints each change.

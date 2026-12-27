@@ -91,6 +91,9 @@ struct LTSceneCreateInfo
     float           m_Scale[3];
     unsigned int    m_Flags;
     unsigned int    m_Flags2;
+    // The client half of a server's WORLD MODEL that carries an effect -- see
+    // LTReplicate_Ensure. Without it OT_WORLDMODEL is refused.
+    bool            m_bWorldModelOK = false;
 };
 
 struct LTScenePolyGrid;     // below
@@ -166,6 +169,13 @@ struct LTSceneObject
     unsigned int    m_UserFlags;
 
     float           m_Color[4];         // r, g, b, a -- SetObjectColor
+
+    // ⚠️ DID THE GAME'S CLIENT SET THESE ITSELF? The server's brushes are drawn
+    // from the server's records; a client that changes ITS copy -- the lens
+    // flare, faded by where the camera looks -- must be seen all the same, and
+    // a copy nobody touched must not override anything.
+    bool            m_bGameColor = false;
+    bool            m_bGameFlags = false;
 
     // ⚠️ AN OT_LIGHT's light (HANDOVER 5ey): SetLightColor (0..1) and
     // SetLightRadius. Radius 0 lights nothing.
@@ -583,8 +593,12 @@ void*           LTScene_CreatePlayerObject();
 // for a type the scene cannot represent, exactly as CreateObject does.
 void*           LTScene_CreateMirror(unsigned int nType,
                                      const float* pPos3, const float* pQuat4,
-                                     unsigned int nFlags, const char* pFilename);
+                                     unsigned int nFlags, const char* pFilename,
+                                     bool bWorldModelOK = false);
 unsigned int    LTScene_GetObjectFlags(void* hObj);
+// What the game's client set on this object: false when it never did.
+bool            LTScene_GetGameColor(void* hObj, float* pRGBA4);
+bool            LTScene_GetGameFlags(void* hObj, unsigned int* pFlags);
 unsigned int    LTScene_GetObjectUserFlags(void* hObj);
 void            LTScene_SetObjectUserFlags(void* hObj, unsigned int nFlags);
 void            LTScene_SetObjectFlags(void* hObj, unsigned int nFlags);
