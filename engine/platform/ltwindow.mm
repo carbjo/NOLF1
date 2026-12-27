@@ -18,6 +18,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <mach-o/dyld.h>
 
 #include <atomic>
 #include <math.h>
@@ -296,8 +297,73 @@ static LTWindowPointMapFn g_fnPointMap = 0;
 static bool g_bShouldClose = false;
 
 static void LTWindow_ApplyMouseLook(bool bFocused);
+static void LTWindow_UpdateArrow(bool bFocused);
+
+// ⚠️ FULL SCREEN IS REMEMBERED FOR THE NEXT START, however it was switched
+// (the green button, Ctrl-Cmd-F). Kept where the window size
+// chosen in the game is (LTMode_RememberForLauncher): the launcher's own
+// preferences, and only when the game runs inside the app -- a test or
+// play.sh neither reads nor writes it.
+// LT_FULLSCREEN=1 / 0 = start in full screen / in a window, whatever is
+// remembered (and nothing is written; says so).
+static const CFStringRef kPrefApp = CFSTR("com.schonder.nolf.launcher");
+static const CFStringRef kPrefKey = CFSTR("fullscreen");
+
+static bool FullScreen_InApp()
+{
+    char szExe[2048];
+    uint32_t n = sizeof(szExe);
+    return _NSGetExecutablePath(szExe, &n) == 0 && strstr(szExe, ".app/Contents/") != 0;
+}
+
+static bool FullScreen_Remembered()
+{
+    if (const char* p = getenv("LT_FULLSCREEN"))
+    {
+        const bool b = (p[0] && p[0] != '0');
+        printf("[WINDOW] LT_FULLSCREEN=%s -- starting %s, the last choice ignored\n",
+               p, b ? "in full screen" : "in a window");
+        fflush(stdout);
+        return b;
+    }
+    if (!FullScreen_InApp()) return false;
+    Boolean bValid = false;
+    const Boolean b = CFPreferencesGetAppBooleanValue(kPrefKey, kPrefApp, &bValid);
+    return bValid && b;
+}
+
+static void FullScreen_Remember(bool bOn)
+{
+    if (getenv("LT_FULLSCREEN") || !FullScreen_InApp()) return;
+    CFPreferencesSetAppValue(kPrefKey, bOn ? kCFBooleanTrue : kCFBooleanFalse, kPrefApp);
+    CFPreferencesAppSynchronize(kPrefApp);
+    printf("[WINDOW] the next start will be %s\n", bOn ? "in full screen" : "in a window");
+    fflush(stdout);
+}
+
+// ⚠️ THE START'S OWN SWITCH CAN BE REFUSED: macOS is still closing the last
+// game's full-screen Space when the next one starts right after it (measured: no
+// gap, 1 start in 3 stayed a window). Asked again a few times, then left alone.
+static int            g_nFullTries = 0;     // left, for the start only
+static CFAbsoluteTime g_fFullRetry = 0.0;   // when; 0 = nothing to do
 
 @implementation LTWindowDelegate
+- (void)windowDidFailToEnterFullScreen:(NSWindow*)w
+{
+    (void)w;
+    if (g_nFullTries <= 0) return;
+    --g_nFullTries;
+    g_fFullRetry = CFAbsoluteTimeGetCurrent() + 0.5;
+    printf("[WINDOW] macOS refused full screen just now -- asking again\n");
+    fflush(stdout);
+}
+
+// ⚠️ AFTER the change, not when it is asked for: a transition can fail. And a
+// game closed in full screen stays remembered as such -- LTWindow_Close takes
+// the delegate off before the window goes.
+- (void)windowDidEnterFullScreen:(NSNotification*)n { (void)n; g_nFullTries = 0; FullScreen_Remember(true); }
+- (void)windowDidExitFullScreen:(NSNotification*)n  { (void)n; FullScreen_Remember(false); }
+
 - (BOOL)windowShouldClose:(NSWindow*)sender
 {
     (void)sender;
@@ -314,6 +380,7 @@ static void LTWindow_ApplyMouseLook(bool bFocused);
     // Release the pointer but REMEMBER whether the game wants it, so coming
     // back re-captures (see windowDidBecomeKey).
     LTWindow_ApplyMouseLook(false);
+    LTWindow_UpdateArrow(false);
 
     // ⚠️ AND TELL THE INPUT LAYER TO DROP EVERY HELD KEY. A key that was down
     // when focus left sends its keyUp to whatever took focus, never to us --
@@ -483,6 +550,12 @@ bool LTWindow_Open(int nWidth, int nHeight, const char* pTitle)
             [NSApp performSelector:@selector(activate)];
         else
             [NSApp activateIgnoringOtherApps:YES];
+
+        // The transition runs over the first frames, as if the green button
+        // had been pressed; the window keeps its own size to come back to.
+        g_nFullTries = 0;
+        g_fFullRetry = 0.0;
+        if (FullScreen_Remembered()) { g_nFullTries = 5; [g_pWindow toggleFullScreen:nil]; }
     }
 
     g_bOpen = true;
@@ -581,6 +654,12 @@ void LTWindow_PumpEvents()
 
     @autoreleasepool
     {
+        if (g_fFullRetry > 0.0 && CFAbsoluteTimeGetCurrent() >= g_fFullRetry)
+        {
+            g_fFullRetry = 0.0;
+            if (!LTWindow_IsFullScreen()) [g_pWindow toggleFullScreen:nil];
+        }
+
         // Drain everything pending without blocking. distantPast means "do not
         // wait" -- the engine owns the frame loop, not AppKit.
         for (;;)
@@ -619,6 +698,9 @@ void LTWindow_PumpEvents()
 
             DispatchEvent(ev);
         }
+
+        // Every frame: the pointer may have crossed the window's edge.
+        LTWindow_UpdateArrow(true);
     }
 }
 
@@ -697,6 +779,44 @@ static void LTWindow_CaptureNow(bool bOn)
 }
 
 bool LTWindow_GetMouseLook() { return g_bWantLook; }
+
+
+// ⚠️ TWO POINTERS IN THE MENUS: the game draws its own (interface\cursor0.pcx)
+// and the Mac's arrow lay on top of it. Hidden only while it is over the
+// PICTURE of our own focused window -- over the title bar, another window or
+// the menu bar the game draws nothing, and an arrow missing there is a broken
+// desktop. Asked of the system each frame rather than tracked from events:
+// enter/exit events are lost across a full-screen switch or a level load.
+static bool g_bOwnPointer  = false;    // the game draws one
+static bool g_bArrowHidden = false;    // our one hide; the system counts them
+
+static void LTWindow_UpdateArrow(bool bFocused)
+{
+    bool bHide = false;
+    if (bFocused && g_bOwnPointer && g_bOpen && g_pWindow && g_pView &&
+        [g_pWindow isKeyWindow] && [NSApp isActive])
+    {
+        const NSPoint s = [NSEvent mouseLocation];
+        const NSPoint v = [g_pView convertPoint:[g_pWindow convertPointFromScreen:s] fromView:nil];
+        bHide = NSPointInRect(v, [g_pView bounds]) &&
+                [NSWindow windowNumberAtPoint:s belowWindowWithWindowNumber:0] == [g_pWindow windowNumber];
+    }
+    if (bHide == g_bArrowHidden) return;
+    g_bArrowHidden = bHide;
+    if (bHide) CGDisplayHideCursor(kCGDirectMainDisplay);
+    else       CGDisplayShowCursor(kCGDirectMainDisplay);
+    if (getenv("LT_LOOKTRACE"))
+    {
+        printf("[LOOK] the Mac's arrow %s\n", bHide ? "hidden: the game draws its own" : "shown");
+        fflush(stdout);
+    }
+}
+
+void LTWindow_SetOwnPointer(bool bOn)
+{
+    g_bOwnPointer = bOn;
+    LTWindow_UpdateArrow(true);
+}
 
 
 float LTWindow_ScreenAspect()
@@ -871,6 +991,7 @@ void LTWindow_Close()
     // ⚠️ FIRST, before anything can fail below. A hidden, detached cursor that
     // outlives the process is a broken desktop.
     LTWindow_SetMouseLook(false);
+    LTWindow_SetOwnPointer(false);
 
     if (!g_bOpen) return;
 

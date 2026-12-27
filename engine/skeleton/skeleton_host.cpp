@@ -4592,6 +4592,10 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                     if (i == s_nRF) LTWindow_SetContentSize(s_nRW, s_nRH);
                 }
 
+                // Capture or release the mouse as the game's screen of this
+                // frame needs it; walk mode decides for itself (Tab).
+                if (!LTWorldWalk_Active()) LTGetNullCursor()->UpdateMouseLook();
+
                 if (bWindow)
                 {
                     LTGetNullRender()->PresentToWindow();

@@ -60,6 +60,10 @@ public:
     LTRESULT    IsValidCursor(HLTCURSOR hCursor) override;
     LTRESULT    RefreshCursor() override;
 
+    // Captures or releases the mouse, by what the game says now. Once a frame,
+    // before the events are read, and at every SetCursorMode.
+    void        UpdateMouseLook();
+
     void        DumpCensus() const;
     void        RecordTotals() const;
 
