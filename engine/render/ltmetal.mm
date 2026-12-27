@@ -392,6 +392,7 @@ struct SkinU {
     float4 ambient;
     float4 dir[8];
     float4 color[8];
+    float4 lpos[8];                 // xyz from the object's origin, w = 1/radius^2 (0 = no falloff)
 };
 
 vertex VOut vs_skin(uint vid [[vertex_id]],
@@ -437,6 +438,10 @@ vertex VOut vs_skin(uint vid [[vertex_id]],
     if (s.mirror != 0) { p.x = -p.x; n.x = -n.x; }
 
     float3 nw = float3(dot(s.nrm0.xyz, n), dot(s.nrm1.xyz, n), dot(s.nrm2.xyz, n));
+    // The lights' distance is the BIND-pose vertex's (ltmodeldraw.h).
+    float3 bp = float3(v.pos);
+    if (s.mirror != 0) bp.x = -bp.x;
+    bp = float3(dot(s.nrm0.xyz, bp), dot(s.nrm1.xyz, bp), dot(s.nrm2.xyz, bp));
 
     float3 rgb;
     if (s.lit != 0)
@@ -448,6 +453,13 @@ vertex VOut vs_skin(uint vid [[vertex_id]],
         {
             float dd = -dot(nw, s.dir[li].xyz);
             if (dd <= 0.0) continue;
+            if (s.lpos[li].w > 0.0)
+            {
+                float3 q = bp - s.lpos[li].xyz;
+                float f = 1.0 - dot(q, q) * s.lpos[li].w;
+                if (f <= 0.0) continue;
+                dd *= f;
+            }
             cc += s.color[li].rgb * dd;
         }
         rgb = min(cc, float3(1.0));
@@ -1912,7 +1924,7 @@ namespace
     std::vector<SkinMesh> g_SkinMeshes(1);          // handle 0 = none
     size_t Align256(size_t n) { return (n + 255) & ~(size_t)255; }
 
-    // ⚠️ MUST MATCH `SkinU` IN THE SHADER, field for field (352 bytes).
+    // ⚠️ MUST MATCH `SkinU` IN THE SHADER, field for field (480 bytes).
     struct SkinUC
     {
         float nrm[3][4];
@@ -1920,8 +1932,9 @@ namespace
         float ambient[4];
         float dir[8][4];
         float color[8][4];
+        float lpos[8][4];
     };
-    static_assert(sizeof(SkinUC) == 352, "SkinUC must match the MSL SkinU");
+    static_assert(sizeof(SkinUC) == 480, "SkinUC must match the MSL SkinU");
 }
 
 unsigned int LTMetal_CreateSkinMesh(const LTMetalSkinVert* pVerts, int nVerts,
@@ -1996,7 +2009,11 @@ void LTMetal_DrawSkinned(const float* pMVP, unsigned int nTexture, unsigned int 
     u.nNodes = sd.m_nNodes;
     for (int k = 0; k < 3; ++k) u.ambient[k] = sd.m_Ambient[k];
     for (int l = 0; l < u.nLights; ++l)
-        for (int k = 0; k < 3; ++k) { u.dir[l][k] = sd.m_Dir[l][k]; u.color[l][k] = sd.m_Color[l][k]; }
+    {
+        for (int k = 0; k < 3; ++k)
+        { u.dir[l][k] = sd.m_Dir[l][k]; u.color[l][k] = sd.m_Color[l][k]; u.lpos[l][k] = sd.m_Pos[l][k]; }
+        u.lpos[l][3] = sd.m_InvR2[l];
+    }
 
     const SkinMesh& m = g_SkinMeshes[nMesh];
     SkinEncode se;

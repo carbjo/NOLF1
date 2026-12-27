@@ -801,8 +801,12 @@ public:
     // ⚠️ THE CONSOLE'S `ModelAdd`, 0..255 per channel -- the constant every
     // model's light gets on top of the world's. The shipped autoexec.cfg says
     // "50 50 50", which is the default here; the host sets it from the console
-    // so a user's own value wins. See BuildModelLights.
+    // so a user's own value wins. See ComputeModelLighting.
     static void         SetModelAdd(const float* pRGB255);
+
+    // The level's light grid at a place, 0..255 -- what the original lights a
+    // model there with before any other light. Black when no level is loaded.
+    void                SampleLightGrid(const float* pPos3, float* pRGB3) const;
 
     // ⚠️ THE CONSOLE'S `LightSaturate` and `Saturate` (5ey) -- the dynamic
     // lights' scale S and the MODULATE2X their lightmap is drawn with (d3d.ren
@@ -1207,7 +1211,7 @@ private:
     const MetalSceneTarget* m_pMetalScene = 0;  // set only inside RenderMetalScene
     void                ComputeFloorDrops();
 
-    // ---- the level's MODEL LIGHTS -- see BuildModelLights ------------- //
+    // ---- the FITTED rule's lights (LT_FITTEDMODELLIGHT) -- see BuildModelLights //
     struct ModelLight
     {
         float   m_Pos[3];
@@ -1233,10 +1237,29 @@ private:
     bool                PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                                        DynamicDraw& out);
 
+    // ⚠️ THE LEVEL'S LIGHT GRID (d3d.ren's MainWorld+0xfc) and the lights that
+    // are not in it -- see BuildLightGrid.
+    struct StaticLight
+    {
+        float       m_Pos[3], m_Color[3], m_Outer[3];   // 0..255
+        float       m_fRadius;
+        float       m_Dir[3], m_fCone;                  // cos(FOV/2); -1 = no cone
+        std::string m_sName;
+    };
+    void                BuildLightGrid();
+    std::vector<unsigned char>              m_Grid;         // r g b per cell
+    int                                     m_GridDim[3];
+    float                                   m_GridMin[3], m_fGridCell;
+    std::vector<StaticLight>                m_StaticLights;
+
     void                BuildModelLights();
-    void                ComputeModelLighting(const float* pPos3,
+    // fVisRadius: how far beyond its origin the model reaches for lights.
+    void                ComputeModelLighting(const float* pPos3, float fVisRadius,
                                              LTModelDraw::LTModelLighting& out,
-                                             bool bTrace, float* pDynAmbient3 = 0) const;
+                                             bool bTrace) const;
+    void                FittedModelLighting(const float* pPos3,
+                                            LTModelDraw::LTModelLighting& out,
+                                            bool bTrace, float* pDynAmbient3) const;
     void                AddSun(const LTDynamicModel& d, const float* pWorld16,
                                const float* pDynAmbient3, bool bTrace,
                                LTModelDraw::LTModelLighting& io) const;

@@ -5,7 +5,7 @@ DLL from the NOLF 1 v1.003 mod SDK) and runs it on a **new engine** behind
 LithTech 2's own interface. The goal is to stay as close to the original as
 possible. This file lists every place where it does not, in two parts:
 
-1. **Behaviour differences** (E-001 to E-021; E-019 is iOS only and not on this
+1. **Behaviour differences** (E-001 to E-022; E-019 is iOS only and not on this
    branch): where the game looks or plays differently from the Windows version.
    Most of them are in the engine. Only
    four change the game's own source code (E-002, E-013, E-014, E-020). Where it
@@ -21,6 +21,13 @@ changes, so `grep -rn 'PORT-BEHAVIOUR' NOLF/` finds exactly those.
 ---
 
 ## Part 1 — Behaviour differences
+
+### E-022 — the strongest lights light a character
+At most four lights with a direction of their own light a character or an object;
+the rest of the level's light has no direction. Where more than four reach it,
+the original takes them in the order of its own level tree. The port takes the
+four strongest. This happened for 1.6 % of the places objects were drawn at in
+the 61 campaign and training levels. Engine only. No switch for the original.
 
 ### E-021 — a level without a sun has no sun
 A level's sun lights the characters and objects in it. The original never turned

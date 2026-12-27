@@ -3553,7 +3553,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             // ⚠️ `ModelAdd` -- the constant light every model gets. The
             // shipped config says "50 50 50"; whatever the config says wins,
             // because the model light is the engine's and the engine reads it
-            // from here. See CLTWorldScene::BuildModelLights.
+            // from here. See CLTWorldScene::ComputeModelLighting.
             if (LTConsoleVar* pMA = LTGetConsole()->Find("ModelAdd"))
             {
                 float rgb[3] = { 50.0f, 50.0f, 50.0f };

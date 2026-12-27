@@ -1322,7 +1322,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             sd.m_nLights = pLight->m_nLights;
             for (int k = 0; k < 3; ++k) sd.m_Ambient[k] = pLight->m_Ambient[k];
             for (int l = 0; l < pLight->m_nLights && l < 8; ++l)
-                for (int k = 0; k < 3; ++k) { sd.m_Dir[l][k] = pLight->m_Dir[l][k]; sd.m_Color[l][k] = pLight->m_Color[l][k]; }
+            {
+                for (int k = 0; k < 3; ++k)
+                { sd.m_Dir[l][k] = pLight->m_Dir[l][k]; sd.m_Color[l][k] = pLight->m_Color[l][k]; sd.m_Pos[l][k] = pLight->m_Pos[l][k]; }
+                sd.m_InvR2[l] = pLight->m_InvR2[l];
+            }
         }
 
         // Each piece in order -- Draw's order -- with its skin's own state,

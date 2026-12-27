@@ -335,10 +335,10 @@ namespace LTModelDraw
     //
     //     c = clamp( ambient + SUM colour_i * max(0, N . -dir_i) )
     //
-    // `ambient` is the world's AmbientLight plus the console's ModelAdd; each
-    // light is a Light / ObjectLight / DirLight from the LEVEL, sampled ONCE at
-    // the object's position (distance and cone falloff already in `colour`) and
-    // applied as a directional light pointing from the light to the object.
+    // `ambient` is the level's light grid there plus the console's ModelAdd; each
+    // light is one near the object, applied as a directional light pointing from
+    // the light to the object's origin. The caller works both out -- see
+    // CLTWorldScene::ComputeModelLighting.
     // Normals must be in the same frame as `dir` -- the world frame -- which is
     // what `pNormalMatrix` produces in the world pass.
     //
@@ -354,7 +354,14 @@ namespace LTModelDraw
         float   m_Ambient[3];
         int     m_nLights;
         float   m_Dir[kMaxLights][3];       // unit, light -> object
-        float   m_Color[kMaxLights][3];     // 0..1, attenuated
+        float   m_Color[kMaxLights][3];     // 0..1
+        // ⚠️ THE DISTANCE IS EACH VERTEX'S OWN (d3d.ren 0x1000925f): the light's
+        // place from the object's origin, along the world's axes, and 1/radius^2.
+        // A vertex d away gets colour x (1 - d^2/radius^2), none beyond it, d
+        // taken from the BIND-pose vertex as the original does. 0 = the same
+        // everywhere (the sun; a light whose colour is attenuated already).
+        float   m_Pos[kMaxLights][3];
+        float   m_InvR2[kMaxLights];
     };
 
     // ⚠️ MODEL CHROME (HANDOVER 5en) -- d3d.ren's per-vertex rule (0x10003ae0,

@@ -2617,6 +2617,7 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
     // be in place.
     ComputeFloorDrops();
 
+    BuildLightGrid();
     BuildModelLights();
     BuildSunPolys();
 
@@ -3311,30 +3312,75 @@ void CLTWorldScene::ForEachActiveMirror(bool bGlass, const float* MVP, const flo
 // exists for no reason except to light her -- and the Windows build shows her
 // face at ~1.0x its texture, warm. The invented light gave ~0.6x, grey.
 //
-// The rule is the lineage's (donor setupmodel.cpp + renderlight.cpp):
+// The rule is d3d.ren's (0x10019d64, 0x10019a70, 0x1000925f) and the grid's is
+// lithtech.exe's (0x00424590, 0x00423e00) -- see BuildLightGrid and
+// ComputeModelLighting:
 //
-//   ambient   = the world's `AmbientLight` + the console's `ModelAdd`
-//   each light that lights models is SAMPLED ONCE AT THE OBJECT'S POSITION
-//             (distance falloff, and the cone for a DirLight) and applied as a
-//             DIRECTIONAL light from the light toward the object
-//   vertex    = clamp( ambient + SUM colour_i * max(0, N . -dir_i) )
+//   light(vertex) = GRID at the object's origin
+//                 + the SUN's pull (AddSun)
+//                 + each light near the object that is not in the grid:
+//                   colour x max(0, N . -dir) x (1 - d^2/r^2), d the vertex's own
+//   drawn         = light x object colour x 2 (while `Saturate` is set) + ModelAdd
 //
-// Which lights light models, read from the level:
-//   Light        when `LightObjects` is set           (M01S01: 145, all set)
-//   ObjectLight  always -- it lights nothing else     (M01S01: 29)
-//   DirLight     when `LightObjects` is set; a spot   (M01S01: 6)
+// ⚠️ THE GRID HAS NO DIRECTION, and most of a level's lights are in it: every
+// Light / DirLight / ObjectLight with `FastLightObjects` set. So a character far
+// from the sun and from the slow lights is lit evenly all round. That is the
+// original, not something missing.
 //
-// On top of these comes the SUN, a level's `StaticSunLight` -- see AddSun.
-//
-// ⚠️ NOT YET: the world's LIGHT TABLE -- the per-cell ambient `LightTableRes`
-// refers to. It is not stored in the level: the original COMPUTES it at load,
-// every cell the world's `AmbientLight` plus each fast light's colour x
-// (1 - d/r)^2, and a model samples it. The world's single `AmbientLight` and
-// the fitted rule below stand in for it.
+// ⚠️ BrightScale IS NOT READ -- the original's light reader does not know the
+// property (it scales the baked lightmaps only).
 namespace
 {
     float g_ModelAdd[3] = { 50.0f, 50.0f, 50.0f };      // shipped autoexec.cfg
 
+    // LT_FITTEDMODELLIGHT=1 -- what this port did until 2026-12-27: the world's
+    // one AmbientLight, and every light sampled at the object with a rule fitted
+    // to a picture (below). Announces itself.
+    bool FittedModelLight()
+    {
+        static const bool b = (getenv("LT_FITTEDMODELLIGHT") != 0);
+        static const bool bSaid = (b ? (printf("[MODELLIGHT] LT_FITTEDMODELLIGHT=1 -- models lit by the port's "
+                                               "FITTED rule, not the original's light grid (old)\n"),
+                                        fflush(stdout), true) : true);
+        (void)bSaid;
+        return b;
+    }
+
+    // d3d.ren's MaxModelLights, and the VisRadius of a model that states none.
+    const int   kMaxModelLights = 4;
+    const float kDefaultVisRadius = 50.0f;
+
+    // "Name arg arg;Name arg ..." -- the arguments of the first statement called
+    // pName (any case) that has at least nMin of them. How the original reads a
+    // level's info string and a model's command string.
+    bool CommandArgs(const char* pText, const char* pName, int nMin, float* pOut)
+    {
+        const size_t nName = strlen(pName);
+        for (const char* p = pText; p && *p; )
+        {
+            while (*p == ' ' || *p == '\t' || *p == ';' || *p == '\r' || *p == '\n') ++p;
+            const char* pEnd = strchr(p, ';');
+            const std::string st(p, pEnd ? (size_t)(pEnd - p) : strlen(p));
+            if (st.size() > nName && strncasecmp(st.c_str(), pName, nName) == 0 && isspace((unsigned char)st[nName]))
+            {
+                const char* q = st.c_str() + nName;
+                int n = 0;
+                for (; n < nMin; ++n)
+                {
+                    char* pNext = 0;
+                    const float f = strtof(q, &pNext);
+                    if (pNext == q) break;
+                    pOut[n] = f; q = pNext;
+                }
+                if (n == nMin) return true;
+            }
+            p = pEnd;
+        }
+        return false;
+    }
+
+    // ---- the FITTED rule, LT_FITTEDMODELLIGHT=1 only ---- //
+    //
     // ⚠️ FITTED, NOT DERIVED -- and said so. The donor gives every light a
     // convert-to-ambient fraction; NOLF 1's lights state none and there is no
     // LT2 renderer source to read it from. So it was fitted to the Windows
@@ -3863,9 +3909,169 @@ void CLTWorldScene::SetModelAdd(const float* pRGB255)
     }
 }
 
+// ⚠️ THE LEVEL'S LIGHT GRID -- lithtech.exe's, computed at level load (it is not
+// in the level file): a point every `LightTableRes` units (250 when the level
+// does not say) from the level's lowest corner, three bytes each. Every point
+// starts as the level's `AmbientLight`; then each light in it adds
+//
+//     colour x (1 - d/radius)^2       cut to 0..255 and to a whole number
+//
+// after EVERY light, in the level's own order. Read by
+// 0x00423e00 (w_ReadWorldLights) and 0x00424590 (w_AddFastLight):
+//   * which: Light, DirLight and ObjectLight whose `LightObjects` is not off (an
+//     ObjectLight has no such property, so always) and whose `FastLightObjects`
+//     is on. ⚠️ That flag is set to on ONCE, before the first object: an object
+//     without the property takes the last one's.
+//   * a DirLight in the grid is NOT a cone: InnerColor, all round.
+//   * the rest are the level's StaticLights, each with its own direction.
+void CLTWorldScene::BuildLightGrid()
+{
+    m_StaticLights.clear();
+    m_Grid.clear();
+    const LTWorldInfo& wi = m_World.GetWorldInfo();
+    const char* pInfo = m_World.GetInfoString();
+
+    float amb[3] = { 0, 0, 0 };
+    if (!CommandArgs(pInfo, "AmbientLight", 3, amb)) amb[0] = amb[1] = amb[2] = 0.0f;
+    for (int k = 0; k < 3; ++k) amb[k] = amb[k] < 0.0f ? 0.0f : (amb[k] > 255.0f ? 255.0f : amb[k]);
+
+    m_fGridCell = 250.0f;
+    CommandArgs(pInfo, "LightTableRes", 1, &m_fGridCell);
+    if (!(m_fGridCell >= 1.0f)) m_fGridCell = 250.0f;       // the original would divide by it
+    size_t nCells = 1;
+    for (int k = 0; k < 3; ++k)
+    {
+        m_GridMin[k] = wi.m_ExtentsMin[k];
+        const float fSize = wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k];
+        const float n = fSize > 0.0f ? fSize / m_fGridCell : 0.0f;
+        m_GridDim[k] = (n < 4096.0f ? (int)n : 4096) + 1;
+        nCells *= (size_t)m_GridDim[k];
+    }
+    // The largest shipped grid is far below this; a broken level must not take
+    // all the memory there is.
+    if (nCells > ((size_t)64 << 20))
+    {
+        printf("[MODELLIGHT] the level's light grid would be %zu points -- one point instead\n", nCells);
+        m_GridDim[0] = m_GridDim[1] = m_GridDim[2] = 1; nCells = 1;
+    }
+    m_Grid.resize(nCells * 3);
+    for (size_t i = 0; i < nCells; ++i)
+        for (int k = 0; k < 3; ++k) m_Grid[i*3 + k] = (unsigned char)amb[k];
+
+    const std::vector<LTWorldObject>& obj = m_World.GetObjects();
+    bool bFast = true;
+    unsigned nFast = 0;
+    for (size_t i = 0; i < obj.size(); ++i)
+    {
+        const std::string& t = obj[i].m_sType;
+        if (t != "Light" && t != "DirLight" && t != "ObjectLight") continue;
+
+        if (const LTWorldProperty* pF = obj[i].Find("FastLightObjects")) bFast = pF->m_bBool;
+        const LTWorldProperty* pLO = obj[i].Find("LightObjects");
+        if (pLO && !pLO->m_bBool) continue;
+
+        StaticLight L;
+        if (!obj[i].GetPos(L.m_Pos)) continue;
+        const LTWorldProperty* pR = obj[i].Find("LightRadius");
+        L.m_fRadius = pR ? pR->m_fReal : 0.0f;
+        if (!(L.m_fRadius > 0.0f)) continue;                // reaches nothing
+        const LTWorldProperty* pC = obj[i].Find("LightColor");
+        if (!pC) pC = obj[i].Find("InnerColor");
+        const LTWorldProperty* pO = obj[i].Find("OuterColor");
+        for (int k = 0; k < 3; ++k)
+        {
+            L.m_Color[k] = pC ? pC->m_Vec[k] : 0.0f;
+            L.m_Outer[k] = pO ? pO->m_Vec[k] : 0.0f;
+        }
+
+        if (!bFast)
+        {
+            float eul[3] = { 0, 0, 0 }, M[16];
+            obj[i].GetEuler(eul);
+            WorldMatrix(L.m_Pos, eul, M);
+            L.m_Dir[0] = M[2]; L.m_Dir[1] = M[6]; L.m_Dir[2] = M[10];   // +Z, forward
+            const LTWorldProperty* pF = obj[i].Find("FOV");
+            L.m_fCone = pF ? cosf(pF->m_fReal * 3.14159265f / 360.0f) : -1.0f;
+            L.m_sName = obj[i].GetName() ? obj[i].GetName() : "";
+            m_StaticLights.push_back(L);
+            continue;
+        }
+
+        ++nFast;
+        int lo[3], hi[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            const float a = (L.m_Pos[k] - L.m_fRadius - m_GridMin[k]) / m_fGridCell;
+            const float b = (L.m_Pos[k] + L.m_fRadius - m_GridMin[k]) / m_fGridCell;
+            const float m = (float)(m_GridDim[k] - 1);
+            lo[k] = (int)(a < 0.0f ? 0.0f : (a > m ? m : a));
+            hi[k] = (int)(b < 0.0f ? 0.0f : (b > m ? m : b));
+        }
+        const float r2 = L.m_fRadius * L.m_fRadius;
+        for (int z = lo[2]; z <= hi[2]; ++z)
+            for (int y = lo[1]; y <= hi[1]; ++y)
+                for (int x = lo[0]; x <= hi[0]; ++x)
+                {
+                    const float dx = x * m_fGridCell + m_GridMin[0] - L.m_Pos[0];
+                    const float dy = y * m_fGridCell + m_GridMin[1] - L.m_Pos[1];
+                    const float dz = z * m_fGridCell + m_GridMin[2] - L.m_Pos[2];
+                    const float d2 = dx*dx + dy*dy + dz*dz;
+                    if (d2 >= r2) continue;
+                    const float f = 1.0f - sqrtf(d2) / L.m_fRadius;
+                    unsigned char* c = &m_Grid[(((size_t)z * m_GridDim[1] + y) * m_GridDim[0] + x) * 3];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const float v = c[k] + L.m_Color[k] * f * f;
+                        c[k] = (unsigned char)(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
+                    }
+                }
+    }
+
+    printf("[MODELLIGHT] light grid %d x %d x %d, a point every %.0f, from AmbientLight %.0f %.0f %.0f "
+           "and %u light(s); %zu more light models themselves; ModelAdd %.0f %.0f %.0f\n",
+           m_GridDim[0], m_GridDim[1], m_GridDim[2], m_fGridCell, amb[0], amb[1], amb[2], nFast,
+           m_StaticLights.size(), g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2]);
+    fflush(stdout);
+}
+
+// d3d.ren 0x1001ab1a: the eight points around the place, mixed.
+//
+// ⚠️ PAST THE LAST POINT IT READS ON IN MEMORY, as the original does: the level
+// ends up to one step beyond the last point of each row, and there the "next"
+// point is the first of the following row. Only where the original would read
+// beyond the grid itself -- whatever lay there -- the last point is used again.
+void CLTWorldScene::SampleLightGrid(const float* p, float* pRGB) const
+{
+    pRGB[0] = pRGB[1] = pRGB[2] = 0.0f;
+    if (m_Grid.empty()) return;
+    int idx[3]; float t[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        const float f = (p[k] - m_GridMin[k]) / m_fGridCell, m = (float)(m_GridDim[k] - 1);
+        idx[k] = (int)(f < 0.0f ? 0.0f : (f > m ? m : f));
+        t[k] = f - floorf(f);
+        if (!(t[k] >= 0.0f && t[k] <= 1.0f)) t[k] = 0.0f;
+    }
+    const size_t nRow = (size_t)m_GridDim[0], nSlice = nRow * m_GridDim[1], nAll = m_Grid.size() / 3;
+    const size_t n0 = idx[2] * nSlice + idx[1] * nRow + idx[0];
+    for (int c = 0; c < 8; ++c)
+    {
+        const float w = ((c & 1) ? t[0] : 1.0f - t[0]) * ((c & 2) ? t[1] : 1.0f - t[1])
+                      * ((c & 4) ? t[2] : 1.0f - t[2]);
+        if (w <= 0.0f) continue;
+        size_t n = n0;
+        const size_t step[3] = { 1, nRow, nSlice };
+        for (int k = 0; k < 3; ++k)
+            if ((c & (1 << k)) && n + step[k] < nAll) n += step[k];
+        for (int k = 0; k < 3; ++k) pRGB[k] += m_Grid[n*3 + k] * w;
+    }
+}
+
+// The fitted rule's lights -- LT_FITTEDMODELLIGHT=1.
 void CLTWorldScene::BuildModelLights()
 {
     m_ModelLights.clear();
+    if (!FittedModelLight()) return;
     m_WorldAmbient[0] = m_WorldAmbient[1] = m_WorldAmbient[2] = 0.0f;
 
     // "AmbientLight 48 48 48;LightTableRes 1024;..."
@@ -4070,13 +4276,13 @@ float CLTWorldScene::SunAmount(const float* p, const float* pRight3, float r,
 //
 // so a level's dim night sun can darken a model that stands in a bright spot.
 // The light is then doubled while `Saturate` is set (ModelSaturation 2). The
-// port's own light is fitted to the finished picture, so it is already doubled:
-// only the sun is doubled here. Written as one more light whose colour is that
+// light in `io` is doubled already, so the sun is doubled here. Written as one more light whose colour is that
 // DIFFERENCE, which may be negative, both backends' vertex rule gives exactly
 // the line above -- and it never goes below 0, because the sun's colour doesn't.
 //
-// This frame's dynamic lights (a muzzle flash, the lighter) come after the sun
-// in the original, so their part of the ambient is left out of the difference.
+// Every other light comes after the sun and is added whole. (The fitted rule
+// folds some of this frame's dynamic lights into the ambient; pDynAmbient3 is
+// that part, left out of the difference.)
 // LT_LIGHTTRACE prints what each model got.
 void CLTWorldScene::AddSun(const LTDynamicModel& d, const float* W, const float* pDynAmbient3,
                            bool bTrace, LTModelDraw::LTModelLighting& io) const
@@ -4108,8 +4314,10 @@ void CLTWorldScene::AddSun(const LTDynamicModel& d, const float* W, const float*
     {
         const float fBase = io.m_Ambient[k] - g_ModelAdd[k] / 255.0f - pDynAmbient3[k];
         io.m_Dir[l][k]   = s_SunDir[k];
+        io.m_Pos[l][k]   = 0.0f;
         io.m_Color[l][k] = S[3] * (s_SunRGB[k] * g_fDynScale / 255.0f - fBase);
     }
+    io.m_InvR2[l] = 0.0f;
     if (bTrace)
     {
         printf("[SUN]   %.2f in the sun, facing it adds %.3f %.3f %.3f\n",
@@ -4118,9 +4326,91 @@ void CLTWorldScene::AddSun(const LTDynamicModel& d, const float* W, const float*
     }
 }
 
-void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
-                                         bool bTrace, float* pDynAmbient3) const
+// ⚠️ THE ORIGINAL'S (d3d.ren 0x10019d64): the grid at the model's origin, then
+// at most MaxModelLights lights that reach it -- within VisRadius of their
+// radius -- the frame's dynamic ones first, then the level's StaticLights.
+// A light's DIRECTION is the model's (from its origin), its DISTANCE each
+// vertex's (LTModelLighting::m_InvR2). A cone fades from the inner colour to the
+// outer one at its edge, by the angle's cosine, and is cut off there.
+//
+// ⚠️ WHICH FOUR, when more than four StaticLights reach: the original takes them
+// in its world tree's order, which the port does not have. The strongest here.
+//
+// Everything is doubled while `Saturate` is set (ModelSaturation 2), as the
+// original does with the sum; ModelAdd is added after.
+void CLTWorldScene::ComputeModelLighting(const float* p, float fVis, LTModelDraw::LTModelLighting& out,
+                                         bool bTrace) const
 {
+    float grid[3];
+    SampleLightGrid(p, grid);
+    for (int k = 0; k < 3; ++k) out.m_Ambient[k] = (grid[k] * g_fDynScale + g_ModelAdd[k]) / 255.0f;
+    out.m_nLights = 0;
+    if (bTrace)
+        printf("[MODELLIGHT] at (%.0f %.0f %.0f): grid %.1f %.1f %.1f, reach %.0f\n",
+               p[0], p[1], p[2], grid[0], grid[1], grid[2], fVis);
+
+    // v = light -> model, col 0..1.
+    auto add = [&](const float* pPos, const float* v, float d, float fRadius, const float* col, const char* pName)
+    {
+        const int l = out.m_nLights++;
+        for (int k = 0; k < 3; ++k)
+        {
+            out.m_Pos[l][k]   = pPos[k] - p[k];
+            out.m_Dir[l][k]   = d > 0.0f ? v[k] / d : 0.0f;     // exactly on it: lights nothing
+            out.m_Color[l][k] = col[k] * g_fDynScale;
+        }
+        out.m_InvR2[l] = 1.0f / (fRadius * fRadius);
+        if (bTrace)
+            printf("[MODELLIGHT]    %-18s %.0f away of %.0f, colour %.3f %.3f %.3f\n", pName, d, fRadius, col[0], col[1], col[2]);
+    };
+
+    for (size_t i = 0; i < m_FrameLights.size() && out.m_nLights < kMaxModelLights; ++i)
+    {
+        const LTDynamicLight& L = m_FrameLights[i];
+        if (L.m_Flags & FLAG_ONLYLIGHTWORLD) continue;
+        const float v[3] = { p[0] - L.m_Pos[0], p[1] - L.m_Pos[1], p[2] - L.m_Pos[2] };
+        const float d = sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+        if (d - fVis >= L.m_fRadius) continue;
+        add(L.m_Pos, v, d, L.m_fRadius, L.m_Color, "(dynamic)");
+    }
+
+    struct Near { const StaticLight* pL; float v[3], d, col[3], lum; };
+    std::vector<Near> c;
+    for (size_t i = 0; i < m_StaticLights.size(); ++i)
+    {
+        const StaticLight& L = m_StaticLights[i];
+        Near n;
+        for (int k = 0; k < 3; ++k) n.v[k] = p[k] - L.m_Pos[k];
+        const float fReach = L.m_fRadius + fVis, d2 = n.v[0]*n.v[0] + n.v[1]*n.v[1] + n.v[2]*n.v[2];
+        if (d2 >= fReach * fReach) continue;
+        n.pL = &L; n.d = sqrtf(d2);
+        float t = 0.0f;
+        if (L.m_fCone > -1.0f && L.m_fCone < 1.0f && n.d > 0.0f)
+        {
+            const float cd = (n.v[0]*L.m_Dir[0] + n.v[1]*L.m_Dir[1] + n.v[2]*L.m_Dir[2]) / n.d;
+            if (cd < L.m_fCone) continue;
+            t = (1.0f - cd) / (1.0f - L.m_fCone);
+        }
+        for (int k = 0; k < 3; ++k) n.col[k] = (L.m_Color[k] * (1.0f - t) + L.m_Outer[k] * t) / 255.0f;
+        const float f = 1.0f - d2 / (L.m_fRadius * L.m_fRadius);
+        n.lum = (n.col[0] + n.col[1] + n.col[2]) * (f > 0.0f ? f : 0.0f);
+        c.push_back(n);
+    }
+    std::stable_sort(c.begin(), c.end(), [](const Near& a, const Near& b) { return a.lum > b.lum; });
+    for (size_t i = 0; i < c.size() && out.m_nLights < kMaxModelLights; ++i)
+        add(c[i].pL->m_Pos, c[i].v, c[i].d, c[i].pL->m_fRadius, c[i].col, c[i].pL->m_sName.c_str());
+    if (bTrace)
+    {
+        if (c.size() > (size_t)kMaxModelLights) printf("[MODELLIGHT]    %zu of the level's lights reach it\n", c.size());
+        fflush(stdout);
+    }
+}
+
+// The port's own rule until 2026-12-27 -- LT_FITTEDMODELLIGHT=1.
+void CLTWorldScene::FittedModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
+                                        bool bTrace, float* pDynAmbient3) const
+{
+    for (int l = 0; l < LTModelDraw::LTModelLighting::kMaxLights; ++l) out.m_InvR2[l] = 0.0f;
     if (pDynAmbient3) pDynAmbient3[0] = pDynAmbient3[1] = pDynAmbient3[2] = 0.0f;
     for (int k = 0; k < 3; ++k)
         out.m_Ambient[k] = (m_WorldAmbient[k] + g_ModelAdd[k]) / 255.0f;
@@ -5304,8 +5594,8 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     }
 
 
-    // ⚠️ THE LEVEL'S LIGHT, sampled at this object -- see
-    // BuildModelLights. LT_LIGHTTRACE=<substr> prints what one model
+    // ⚠️ THE LEVEL'S LIGHT at this object -- see
+    // ComputeModelLighting. LT_LIGHTTRACE=<substr> prints what one model
     // received, once per distinct position bucket.
     LTModelDraw::LTModelLighting ML;
     bool bML = !OldModelLight();
@@ -5335,8 +5625,14 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
         }
         else
         {
-            float dynAmb[3];
-            ComputeModelLighting(d.m_Pos, ML, bTrace, dynAmb);
+            float dynAmb[3] = { 0, 0, 0 };
+            if (FittedModelLight()) FittedModelLighting(d.m_Pos, ML, bTrace, dynAmb);
+            else
+            {
+                float fVis = kDefaultVisRadius;
+                CommandArgs(pM->m_Model.GetCommandString(), "VisRadius", 1, &fVis);
+                ComputeModelLighting(d.m_Pos, fVis, ML, bTrace);
+            }
             AddSun(d, World, dynAmb, bTrace, ML);
             // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
             // min(255, light x ObjectColor/255 + LightAdd) per channel, the

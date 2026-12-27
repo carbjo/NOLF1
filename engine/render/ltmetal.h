@@ -268,6 +268,8 @@ struct LTMetalSkinDraw
     float m_Ambient[3];
     float m_Dir[8][3];
     float m_Color[8][3];
+    float m_Pos[8][3];          // LTModelLighting's m_Pos and m_InvR2
+    float m_InvR2[8];
 };
 void LTMetal_DrawSkinned(const float* pMVP, unsigned int nTexture, unsigned int nMesh,
                          int nFirstCorner, int nCorners, const LTMetalSkinDraw& sd,

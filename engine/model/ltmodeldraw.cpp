@@ -950,8 +950,21 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
                 for (int li = 0; li < pLighting->m_nLights; ++li)
                 {
                     const float* L = pLighting->m_Dir[li];
-                    const float dd = -(n[0]*L[0] + n[1]*L[1] + n[2]*L[2]);
+                    float dd = -(n[0]*L[0] + n[1]*L[1] + n[2]*L[2]);
                     if (dd <= 0.0f) continue;
+                    if (pLighting->m_InvR2[li] > 0.0f)
+                    {
+                        // This vertex's own distance -- the BIND pose's place.
+                        const float b[3] = { bMirror ? -vt.m_Pos[0] : vt.m_Pos[0], vt.m_Pos[1], vt.m_Pos[2] };
+                        float w[3];
+                        RotateNormal(pNormalMatrix, b, w);
+                        float d2 = 0.0f;
+                        for (int k = 0; k < 3; ++k)
+                        { const float q = w[k] - pLighting->m_Pos[li][k]; d2 += q * q; }
+                        const float f = 1.0f - d2 * pLighting->m_InvR2[li];
+                        if (f <= 0.0f) continue;
+                        dd *= f;
+                    }
                     for (int k = 0; k < 3; ++k) c[k] += pLighting->m_Color[li][k] * dd;
                 }
                 for (int k = 0; k < 3; ++k) if (c[k] > 1.0f) c[k] = 1.0f;

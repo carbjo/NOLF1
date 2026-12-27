@@ -330,7 +330,9 @@ int main(int argc, char** argv)
         const int SW = 160, SH = 120;
         std::vector<unsigned char> pA(SW*SH*4), pB(SW*SH*4);
         std::vector<float> zb(SW*SH);
-        const float e2[3] = { -608.0f, 200.0f, -1180.0f }, a2[3] = { -608.0f, 190.0f, -1056.0f };
+        // ⚠️ From the side the sun comes from: his back is lit as brightly as a
+        // model can be (grid 131 x 2 + ModelAdd 50) and shows no difference.
+        const float e2[3] = { -560.0f, 220.0f, -960.0f }, a2[3] = { -608.0f, 190.0f, -1056.0f };
         const float rgb[3] = { 200.0f, 100.0f, 50.0f };
         auto draw = [&](std::vector<unsigned char>& o) {
             man.m_Sun[3] = -1.0f;
@@ -340,6 +342,14 @@ int main(int argc, char** argv)
         check(man.m_Sun[3] == -1.0f, "a black sun is no sun: nothing is even worked out");
         LTWorldSetSunColor(rgb); draw(pB);
         check(man.m_Sun[3] == 1.0f && pA != pB, "a man in the open is all in the sun, and drawn differently");
+        {
+            // This sun has less blue than the place he stands in: it takes blue
+            // away from the side it shines on, and adds none anywhere.
+            int nLess = 0, nMore = 0;
+            for (size_t i = 2; i < pA.size(); i += 4) { if (pB[i] < pA[i]) ++nLess; if (pB[i] > pA[i]) ++nMore; }
+            printf("        blue: less in %d pixels, more in %d\n", nLess, nMore);
+            check(nLess > 200 && nMore == 0, "a dim sun darkens a model that stands in a bright spot");
+        }
         man.m_Pos[1] += 1000000.0f;
         scene.Render(&pB[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man);
         check(man.m_Sun[3] == 1.0f, "...worked out once: moving does not change it");
@@ -356,6 +366,74 @@ int main(int argc, char** argv)
         LTWorldSetSunColor(rgb); draw(pB);
         check(pA == pB, "FLAG_NOLIGHT: no sun");
         LTWorldSetSunColor(z);
+    }
+
+    printf("\n--- the level's light grid ---\n");
+    {
+        // ⚠️ WORKED OUT AGAIN, point by point, from the level's own objects: the
+        // engine goes light by light over a box of points, this goes point by
+        // point over every light.
+        const LTWorldInfo& wi = scene.GetWorld().GetWorldInfo();
+        const std::vector<LTWorldObject>& ob = scene.GetWorld().GetObjects();
+        const float cell = 250.0f;          // M01S01 has no LightTableRes
+        auto point = [&](const float* p, int* out) {
+            out[0] = out[1] = out[2] = 48;  // its AmbientLight
+            for (size_t i = 0; i < ob.size(); ++i)
+            {
+                const std::string& t = ob[i].m_sType;
+                if (t != "Light" && t != "DirLight" && t != "ObjectLight") continue;
+                const LTWorldProperty* pLO = ob[i].Find("LightObjects");
+                const LTWorldProperty* pF = ob[i].Find("FastLightObjects");
+                if ((pLO && !pLO->m_bBool) || !pF || !pF->m_bBool) continue;
+                float q[3];
+                if (!ob[i].GetPos(q)) continue;
+                const float r = ob[i].Find("LightRadius")->m_fReal;
+                const float* c = ob[i].Find(t == "DirLight" ? "InnerColor" : "LightColor")->m_Vec;
+                const double d = sqrt((double)(p[0]-q[0])*(p[0]-q[0]) + (double)(p[1]-q[1])*(p[1]-q[1])
+                                    + (double)(p[2]-q[2])*(p[2]-q[2]));
+                if (d >= r) continue;
+                for (int k = 0; k < 3; ++k)
+                { const int v = (int)(out[k] + c[k] * (1.0 - d/r) * (1.0 - d/r)); out[k] = v > 255 ? 255 : v; }
+            }
+        };
+        int nDim[3], nWrong = 0, nPoints = 0, nLit = 0;
+        for (int k = 0; k < 3; ++k) nDim[k] = (int)((wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k]) / cell) + 1;
+        for (int z = 0; z < nDim[2]; z += 2) for (int y = 0; y < nDim[1]; ++y) for (int x = 0; x < nDim[0]; x += 2)
+        {
+            const float p[3] = { wi.m_ExtentsMin[0] + x*cell, wi.m_ExtentsMin[1] + y*cell, wi.m_ExtentsMin[2] + z*cell };
+            int want[3]; float got[3];
+            point(p, want); scene.SampleLightGrid(p, got);
+            ++nPoints;
+            if (want[0] > 60) ++nLit;
+            // Two, because a whole number is cut off after every light.
+            for (int k = 0; k < 3; ++k) if (fabsf(got[k] - want[k]) > 2.0f) { ++nWrong; break; }
+        }
+        printf("        %d x %d x %d; %d points asked, %d brighter than the level's own light, %d wrong\n",
+               nDim[0], nDim[1], nDim[2], nPoints, nLit, nWrong);
+        check(nPoints > 500 && nLit > 20, "M01S01's grid has lit points to compare");
+        check(nWrong == 0, "every point is AmbientLight plus colour x (1 - d/r)^2 of each fast light");
+
+        // Between points: the middle of a cell is the mean of its corners.
+        float mean[3] = { 0, 0, 0 }, mid[3], got[3];
+        for (int c = 0; c < 8; ++c)
+        {
+            float p[3];
+            for (int k = 0; k < 3; ++k) p[k] = wi.m_ExtentsMin[k] + ((k == 1 ? 3 : 9) + ((c >> k) & 1)) * cell;
+            scene.SampleLightGrid(p, got);
+            for (int k = 0; k < 3; ++k) mean[k] += got[k] / 8.0f;
+        }
+        for (int k = 0; k < 3; ++k) mid[k] = wi.m_ExtentsMin[k] + ((k == 1 ? 3 : 9) + 0.5f) * cell;
+        scene.SampleLightGrid(mid, got);
+        check(fabsf(got[0]-mean[0]) < 0.01f && fabsf(got[1]-mean[1]) < 0.01f && fabsf(got[2]-mean[2]) < 0.01f,
+              "between points the eight around are mixed");
+
+        // Outside the level, far beyond memory the original owns: an answer.
+        const float far1[3] = { 1e7f, 1e7f, 1e7f }, far2[3] = { -1e7f, -1e7f, -1e7f };
+        float g1[3], g2[3];
+        scene.SampleLightGrid(far1, g1); scene.SampleLightGrid(far2, g2);
+        check(g1[0] >= 48.0f && g1[0] <= 255.0f && g2[0] >= 48.0f && g2[0] <= 255.0f, "far outside the level it still answers");
+        CLTWorldScene none; none.SampleLightGrid(mid, got);
+        check(got[0] == 0.0f && got[1] == 0.0f && got[2] == 0.0f, "no level: black");
     }
 
     printf("\n--- front-to-back ordering ---\n");
