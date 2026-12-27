@@ -337,7 +337,7 @@ vertex VOutEnv vs_env(VInEnv vin [[stage_in]],
 
 fragment float4 fs_env(VOutEnv in [[stage_in]],
                        constant Uniforms& u [[buffer(1)]],
-                       constant int& baseAlpha [[buffer(2)]],    // bit 0: base alpha counts; bit 1: chrome (5en)
+                       constant int& baseAlpha [[buffer(2)]],    // bit 0: base alpha counts; the rest: the op x 2 (LTMetal_DrawEnvTris)
                        constant DynL& dl [[buffer(3)]],
                        constant float& lmScale [[buffer(4)]],
                        texture2d<float> tex [[texture(0)]],
@@ -350,7 +350,11 @@ fragment float4 fs_env(VOutEnv in [[stage_in]],
     if (u.alphaTest != 0 && t.a < u.alphaRef) discard_fragment();
     const float a = ((baseAlpha & 1) != 0) ? t.a : 1.0;
     const float3 e = env.sample(smp, in.uv2).rgb;
-    const float3 b = ((baseAlpha & 2) != 0) ? mix(e, t.rgb, a) : min(t.rgb + a * e, float3(1.0));
+    const int op = baseAlpha >> 1;
+    float3 b = t.rgb;
+    if (op == 3)                 b = mix(e, t.rgb, a);
+    else if (op == 0)            b = min(t.rgb + a * e, float3(1.0));
+    else if (in.luv.x >= 0.0)    b = saturate(op == 2 ? t.rgb * e : t.rgb + e - 0.5);
     float3 vc = (u.affineColour != 0) ? in.rgb : in.rgbPersp;
     if (in.luv.x >= 0.0) vc *= lmap.sample(kLMSampler, in.luv).rgb * lmScale;
     if (dl.n > 0 && in.noLight == 0.0) vc += DynLightAt(dl, in.opos, nrm);
@@ -1767,7 +1771,7 @@ void LTMetal_DrawTris(const float* pMVP, unsigned int nTexture,
 void LTMetal_DrawEnvTris(const float* pMVP, unsigned int nTexture, unsigned int nEnvTexture,
                          const LTMetalEnvVert* pVerts, int nVerts,
                          bool bAlphaTest, float fAlphaRef, bool bBaseAlpha,
-                         bool bChrome)
+                         int nOp)
 {
     if (!g_Enc || !pVerts || nVerts < 3 || !pMVP) return;
     if (nTexture == 0 || nTexture >= g_Textures.size()) return;
@@ -1820,7 +1824,7 @@ void LTMetal_DrawEnvTris(const float* pMVP, unsigned int nTexture, unsigned int 
     for (int k = 0; k < 3; ++k) u.fogColor[k] = g_Fog.m_RGB[k] / 255.0f;
     u.fogColor[3] = 1.0f;
     u.screen = 0;
-    const int nBaseAlpha = (bBaseAlpha ? 1 : 0) | (bChrome ? 2 : 0);
+    const int nBaseAlpha = (bBaseAlpha ? 1 : 0) | (nOp << 1);
 
     [g_Enc setRenderPipelineState:pipe];
     [g_Enc setDepthStencilState:g_Depth];

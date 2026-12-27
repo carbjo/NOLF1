@@ -149,14 +149,18 @@ bool LTDynLightsEnabled();
 // The lightmaps' factor (HANDOVER 5fc): 2 under `Saturate`, as d3d.ren draws them.
 float LTLightMapScale();
 
-// ⚠️ THE WORLD'S ENVIRONMENT MAPS (HANDOVER 5el): drawn when the game's
-// "Environment Map" option is on -- console EnvMapWorld (d3d.ren's default 1),
-// pushed in by the host each frame with DetailTextureScale, which the original
+// ⚠️ THE WORLD'S ENVIRONMENT MAPS (HANDOVER 5el): the original draws them when
+// the game's "Environment map" option is on -- console EnvMapWorld; the host
+// keeps them on whatever it says (DEVIATIONS E-023) and pushes that in each
+// frame with DetailTextureScale, which the original
 // multiplies the env coordinates by (autoexec 1.0, d3d.ren default 0.2).
 // LT_NOENVMAP=1 = never, as before 5el (says so). Both renderers ask this.
 void  LTWorldSetEnvMaps(bool bOn, float fScale);
 bool  LTEnvMapsEnabled();
 float LTEnvMapScale();
+// LT3DTarget::m_nEnvOp: 1 added signed, 2 multiplied -- DetailTextureAdd decides,
+// as for the detail textures. LT_OLDENVBLEND=1 = 0, the port's old rule.
+int   LTEnvMapOp();
 
 // ⚠️ THE WORLD'S DETAIL TEXTURES (LT3DTexture::m_pDetail): drawn when the
 // game's "Detail Textures" option is on -- console DetailTextures (d3d.ren's

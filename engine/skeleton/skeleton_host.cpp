@@ -1268,7 +1268,17 @@ static void LTHost_UpdateFog()
     // option writes EnvMapWorld (FolderAdvDisplay.cpp:198); d3d.ren registers
     // it at 1. The env coordinates are scaled by DetailTextureScale (autoexec
     // 1.0; d3d.ren's own default 0.2).
-    LTWorldSetEnvMaps(F("EnvMapWorld", 1.0f) != 0.0f, F("DetailTextureScale", 0.2f));
+    // ⚠️ ALWAYS ON (user 2026-12-27, DEVIATIONS E-023), as the mirrors above:
+    // the Low and Medium presets switch it off, and the settings file that
+    // comes with the game's files is a Medium one.
+    // LT_ENVMAPCONSOLE=1 = follow EnvMapWorld as before (says so).
+    {
+        static const bool s_bConsole = []() {
+            const bool b = (getenv("LT_ENVMAPCONSOLE") != 0);
+            if (b) { printf("[LT3D] LT_ENVMAPCONSOLE=1 -- wall reflections follow EnvMapWorld (old)\n"); fflush(stdout); }
+            return b; }();
+        LTWorldSetEnvMaps(s_bConsole ? (F("EnvMapWorld", 1.0f) != 0.0f) : true, F("DetailTextureScale", 0.2f));
+    }
     // ⚠️ DETAIL TEXTURES: the game's "Detail Textures" option writes
     // DetailTextures (FolderAdvDisplay.cpp:197). d3d.ren also registers a
     // DetailTextureAngle that no known code of it reads: the angle that counts

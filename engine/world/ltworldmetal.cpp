@@ -277,7 +277,7 @@ namespace
                 if (hb != handles.end() && hb->second != 0)
                     LTMetal_DrawEnvTris(m_pMVP, hb->second, he != handles.end() ? he->second : 0u,
                                         &it->second[0], (int)it->second.size(),
-                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha);
+                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, LTEnvMapOp());
                 it->second.clear();
             }
             for (std::map<const LT3DTexture*, std::vector<LTMetalEnvVert> >::iterator it = m_ChromeRuns.begin();
@@ -290,7 +290,7 @@ namespace
                 if (hb != handles.end() && hb->second != 0)
                     LTMetal_DrawEnvTris(m_pMVP, hb->second, he != handles.end() ? he->second : 0u,
                                         &it->second[0], (int)it->second.size(),
-                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, true);
+                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, 3);
                 it->second.clear();
             }
         }

@@ -191,12 +191,13 @@ struct LTMetalEnvVert
     float m_UV2[2];
     float m_LM[2] = { -1.0f, -1.0f };     // the lightmap (5fc), as LTMetalVert
 };
-// bChrome (5en): the model-chrome combine, lerp(env, base, base.a), instead
-// of the world's min(1, base + base.a * env).
+// nOp: 1 and 2 the world's (LT3DTarget::m_nEnvOp: added signed, multiplied; on
+// lightmapped vertices only), 0 the port's old one, 3 model chrome (5en),
+// lerp(env, base, base.a).
 void LTMetal_DrawEnvTris(const float* pMVP, unsigned int nTexture, unsigned int nEnvTexture,
                          const LTMetalEnvVert* pVerts, int nVerts,
                          bool bAlphaTest, float fAlphaRef, bool bBaseAlpha,
-                         bool bChrome = false);
+                         int nOp);
 
 // ⚠️ VERTICES THAT LIVE ON THE GPU (HANDOVER 5bu): the static world, recorded
 // once per level. A buffer is made once and drawn from every frame; the draw

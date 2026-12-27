@@ -227,6 +227,30 @@ int main(int argc, char** argv)
               "the GPU's environment maps match the software's");
         check(envCtl.m_fMean > envSame.m_fMean * 3.0 && envGpuCtl.m_fMean > envSame.m_fMean * 3.0,
               "CONTROL: and both pictures differ from the same view with the option off");
+        // ⚠️ ADDED SIGNED: an env map darkens as well as brightens. The rule the
+        // port had first (EnvMapAlpha's) could only add light.
+        size_t nUp = 0, nDown = 0, gUp = 0, gDown = 0;
+        for (size_t i = 1; i < sOn.size(); i += 4)
+        {
+            if (sOn[i] > sOff[i] + 4) ++nUp;   if (sOn[i] + 4 < sOff[i]) ++nDown;
+            if (gOn[i] > sOff[i] + 12) ++gUp;  if (gOn[i] + 12 < sOff[i]) ++gDown;
+        }
+        printf("        brighter / darker with it: software %zu / %zu, GPU %zu / %zu pixels\n", nUp, nDown, gUp, gDown);
+        check(nUp > 100 && nDown > 100 && gUp > 100 && gDown > 100, "the reflection brightens in places and darkens in others");
+        // DetailTextureAdd 0: multiplied, so it can only darken.
+        LTWorldSetDetailTextures(true, false, 1.0f);
+        std::vector<unsigned char> sMul((size_t)W*H*4, 0), gMul((size_t)W*H*4, 0), sMul0((size_t)W*H*4, 0);
+        envScene.Render(&sMul[0], &depth[0], W, H, eE, aE, 1.4f);
+        envScene.RenderMetalOffscreen(&gMul[0], W, H, eE, aE, 1.4f);
+        LTWorldSetEnvMaps(false, 1.0f);
+        envScene.Render(&sMul0[0], &depth[0], W, H, eE, aE, 1.4f);
+        LTWorldSetEnvMaps(true, 1.0f);
+        LTWorldSetDetailTextures(true, true, 1.0f);
+        size_t mUp = 0, mDown = 0;
+        for (size_t i = 1; i < sMul.size(); i += 4) { if (sMul[i] > sMul0[i] + 1) ++mUp; if (sMul[i] + 4 < sMul0[i]) ++mDown; }
+        const Diff mSame = Compare(sMul, gMul);
+        printf("        DetailTextureAdd 0: %zu brighter, %zu darker; GPU vs software %.2f\n", mUp, mDown, mSame.m_fMean);
+        check(mUp == 0 && mDown > 100 && mSame.m_fCloseShare > 0.95, "DetailTextureAdd 0 multiplies it instead, on both");
     }
 
     // ---- THE WORLD'S DETAIL TEXTURES ------------------------------------- //

@@ -834,6 +834,15 @@ int LTDetailMode()
 }
 float LTDetailScale() { return s_fDetailScale; }
 
+int LTEnvMapOp()
+{
+    static const bool s_bOld = []() {
+        const bool b = (getenv("LT_OLDENVBLEND") != 0);
+        if (b) { printf("[LT3D] LT_OLDENVBLEND=1 -- world environment maps only add light (old)\n"); fflush(stdout); }
+        return b; }();
+    return s_bOld ? 0 : (s_bDetailAdd ? 1 : 2);
+}
+
 bool LTOneSidedWorld()
 {
     static const bool s_bTwo = []() {
@@ -6365,6 +6374,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     // ⚠️ THE ENVIRONMENT MAPS (5el) for this pass only -- see m_bEnvActive.
     m_bEnvActive = LTEnvMapsEnabled();
     t.m_bEnvMap = m_bEnvActive;
+    t.m_nEnvOp = LTEnvMapOp();
     t.m_nDetail = LTDetailMode();       // ...and the detail textures
     t.m_fDetailScale = LTDetailScale();
     // ⚠️ THE DYNAMIC LIGHTS (5ey) for this pass only: world space for the

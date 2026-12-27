@@ -685,14 +685,14 @@ namespace
                     }
 
                     // ⚠️ THE ENVIRONMENT MAP (5el; LT3DTexture::m_pEnvMap):
-                    // min(1, base + base.a * env), and THEN the light, as the
+                    // base + env - 0.5, clamped, and THEN the light, as the
                     // original's texture pass and light pass compose. One
                     // bilinear sample of the env map's top level -- they are
                     // 64x64 and blurred, and D3D filtered them too.
                     // ...or MODEL CHROME (5en): lerp(chrome, base, base.a),
                     // the original's chrome pass with the skin blended over it.
                     const LT3DTexture* pEnv = t.m_pChrome ? t.m_pChrome
-                                            : (t.m_bEnvMap ? pTex->m_pEnvMap : 0);
+                                            : ((t.m_bEnvMap && (bLM || !t.m_nEnvOp)) ? pTex->m_pEnvMap : 0);
                     if (pEnv && pEnv->m_pRGBA && pEnv->m_Width > 0 && pEnv->m_Height > 0)
                     {
                         const float u2 = (l0 * p0->u2OverW + l1 * p1->u2OverW + l2 * p2->u2OverW) * w;
@@ -703,6 +703,12 @@ namespace
                         const float a = pTex->m_bEnvBaseAlpha ? acc[3] : 1.0f;
                         if (t.m_pChrome)
                             for (int k = 0; k < 3; ++k) acc[k] = e[k] + a * (acc[k] - e[k]);
+                        else if (t.m_nEnvOp)
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                acc[k] = (t.m_nEnvOp == 2) ? acc[k] * e[k] : acc[k] + e[k] - 0.5f;
+                                acc[k] = acc[k] < 0.0f ? 0.0f : (acc[k] > 1.0f ? 1.0f : acc[k]);
+                            }
                         else
                             for (int k = 0; k < 3; ++k)
                             {

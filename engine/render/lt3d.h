@@ -233,6 +233,9 @@ struct LT3DTarget
     // world pass alone, so nothing else that draws a world texture (sprites,
     // poly grids, the menu) can pick up an env term at coordinates it never set.
     bool            m_bEnvMap;
+    // How: 1 added signed (DetailTextureAdd 1), 2 multiplied, 0 the port's old
+    // base + base.a * env. See LT3DTexture::m_pEnvMap.
+    int             m_nEnvOp;
 
     // ⚠️ THE WORLD PASS'S DETAIL TEXTURES (LT3DTexture::m_pDetail): 0 none,
     // 1 added signed (DetailTextureAdd 1), 2 multiplied; and the console's
@@ -267,7 +270,7 @@ struct LT3DTarget
           m_bAffineColour(false), m_bBilinear(false), m_nMaxAniso(1),
           m_bTrilinear(false), m_pProbeID(0), m_pProbeTex(0), m_pProbeUV(0),
           m_pProbeMip(0), m_bFog(false), m_fFogNear(0.0f), m_fFogFar(1.0f),
-          m_fFogKX(0.0f), m_fFogKY(0.0f), m_fFarW(0.0f), m_bEnvMap(false),
+          m_fFogKX(0.0f), m_fFogKY(0.0f), m_fFarW(0.0f), m_bEnvMap(false), m_nEnvOp(1),
           m_nDetail(0), m_fDetailScale(1.0f),
           m_pChrome(0), m_pDynLights(0), m_pLightMap(0), m_fLightMapScale(1.0f)
     { m_FogRGB[0] = m_FogRGB[1] = m_FogRGB[2] = 0.0f; }
@@ -497,12 +500,17 @@ struct LT3DTexture
     // ⚠️ THE ORIGINAL'S WORLD ENVIRONMENT MAP (HANDOVER 5el) -- a texture whose
     // DTX command string says `EnvMap <dtx>`. d3d.ren draws such a surface
     // with the env map on stage 0 (reflection coordinates, m_U2/m_V2) and
-    // this texture on stage 1 as D3DTOP_MODULATEALPHA_ADDCOLOR(TEXTURE,
-    // CURRENT): colour = min(1, base.rgb + base.a * env.rgb), and the light
-    // multiplies that. The base's ALPHA is the reflectivity -- the gloss
-    // masks in M04S02's shiny metal are 0/255 in it. m_bEnvBaseAlpha false =
-    // the texture uploads without an alpha channel, which D3D reads as 1.
-    // Null when the texture has none or EnvMapWorld is off.
+    // this texture on stage 1 as D3DTOP_ADDSIGNED (0x10011450, link type 1;
+    // MODULATE when DetailTextureAdd is 0): colour = base + env - 0.5, clamped,
+    // and the light multiplies that. A mid-grey env map changes nothing, its
+    // dark parts darken. The base's alpha plays no part.
+    //
+    // ⚠️ THE PORT HAD THE OTHER KIND'S RULE. MODULATEALPHA_ADDCOLOR belongs to
+    // link type 2, `EnvMapAlpha`, which one shipped texture asks for and the
+    // port does not draw. Used here it only ever added light: the walls of
+    // T01S02's corridors went plain white. LT_OLDENVBLEND=1 = that again.
+    // Null when the texture has none. m_bEnvBaseAlpha (its alpha channel is
+    // real, else it reads 1) serves the old rule and MODEL CHROME.
     const LT3DTexture*      m_pEnvMap;
     bool                    m_bEnvBaseAlpha;
 

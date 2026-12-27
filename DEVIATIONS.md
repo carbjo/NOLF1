@@ -5,7 +5,7 @@ DLL from the NOLF 1 v1.003 mod SDK) and runs it on a **new engine** behind
 LithTech 2's own interface. The goal is to stay as close to the original as
 possible. This file lists every place where it does not, in two parts:
 
-1. **Behaviour differences** (E-001 to E-022; E-019 is iOS only and not on this
+1. **Behaviour differences** (E-001 to E-023; E-019 is iOS only and not on this
    branch): where the game looks or plays differently from the Windows version.
    Most of them are in the engine. Only
    four change the game's own source code (E-002, E-013, E-014, E-020). Where it
@@ -21,6 +21,12 @@ changes, so `grep -rn 'PORT-BEHAVIOUR' NOLF/` finds exactly those.
 ---
 
 ## Part 1 — Behaviour differences
+
+### E-023 — metal and other shiny walls always reflect
+On Windows, the sheen on shiny walls follows the Environment map option (off in
+the Low and Medium presets). The port keeps it on. The menu option still shows
+and saves its value, but it no longer changes anything. Engine only.
+Original: `LT_ENVMAPCONSOLE=1`.
 
 ### E-022 — the strongest lights light a character
 At most four lights with a direction of their own light a character or an object;
