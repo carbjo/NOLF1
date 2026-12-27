@@ -73,7 +73,6 @@ const:MID_PARENTATTACHMENTREMOVED    todo  things attached to an object are not 
 call:ILTServer::RemoveObjectFromList todo  a door keeps removed objects in its attachment list (Door.cpp:1765). Read, not tried
 call:ILTModel::GetPiece              todo  the camera disabler and code decipherer stay in the hand after being placed (WeaponModel.cpp:2309). Read, not tried
 call:ILTModel::SetPieceHideStatus    todo  see call:ILTModel::GetPiece
-call:ILTClient::ClearInput           todo  keys held when a menu, cutscene or dialogue ends are not cleared. LTCommand_Clear (ltinput.cpp) exists, nothing connects it. Read, not tried
 call:ILTClient::GetPointShade        todo  small: the light through a bullet hole does not take the colour of the light there (WeaponFX.cpp:708). Read, not tried
 call:ILTClient::GetFileList          todo  small: the Custom levels list is always empty (FolderCustomLevel.cpp:47). Read, not tried
 call:ILTClient::FreeFileList         todo  see call:ILTClient::GetFileList

@@ -681,6 +681,13 @@ int LTBind_CommandForVK(int nVK)
 }
 
 
+int LTBind_CommandForMouseButton(int nButton)
+{
+    std::map<int, int>::const_iterator it = g_MouseToCommand.find(nButton);
+    return (it == g_MouseToCommand.end()) ? -1 : it->second;
+}
+
+
 bool LTBind_OnMouseButton(int nButton, bool bDown)
 {
     std::map<int, int>::const_iterator it = g_MouseToCommand.find(nButton);
@@ -730,6 +737,8 @@ void LTBind_ReleasePulses()
     for (size_t i = 0; i < g_Pulses.size(); ++i) LTCommand_Set(g_Pulses[i], false);
     g_Pulses.clear();
 }
+
+void LTBind_DropPulses() { g_Pulses.clear(); }
 
 
 bool LTBind_OnKey(int nVK, bool bDown)

@@ -538,6 +538,43 @@ void LTWindow_SetTitle(const char* pTitle)
 }
 
 
+// ⚠️ A KEY LET GO WHILE CMD IS DOWN. AppKit sees that keyUp and does not pass it
+// on: -[NSApplication sendEvent:] gives a window no key-up with Command held.
+// Walk with W, brush Cmd (it is beside the space bar), let go of W -- and the
+// game never heard, so the player walked on until W was pressed again. Handed
+// to our own window directly. LT_NOCMDKEYUP=1 = as AppKit does (says so).
+static void DispatchEvent(NSEvent* ev)
+{
+    static const bool s_bOld = []() {
+        const bool b = (getenv("LT_NOCMDKEYUP") != 0);
+        if (b) { printf("[WIN] LT_NOCMDKEYUP=1 -- a key released with Cmd held sticks (old)\n"); fflush(stdout); }
+        return b; }();
+    if (!s_bOld && [ev type] == NSEventTypeKeyUp &&
+        ([ev modifierFlags] & NSEventModifierFlagCommand) && [ev window] == g_pWindow)
+    {
+        [g_pWindow sendEvent:ev];
+        return;
+    }
+    [NSApp sendEvent:ev];
+}
+
+void LTWindow_PumpKeys()
+{
+    if (!g_bOpen) return;
+    @autoreleasepool
+    {
+        for (;;)
+        {
+            NSEvent* ev = [NSApp nextEventMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged)
+                                             untilDate:[NSDate distantPast]
+                                                inMode:NSDefaultRunLoopMode
+                                               dequeue:YES];
+            if (!ev) break;
+            DispatchEvent(ev);
+        }
+    }
+}
+
 void LTWindow_PumpEvents()
 {
     if (!g_bOpen) return;
@@ -580,7 +617,7 @@ void LTWindow_PumpEvents()
                 }
             }
 
-            [NSApp sendEvent:ev];
+            DispatchEvent(ev);
         }
     }
 }

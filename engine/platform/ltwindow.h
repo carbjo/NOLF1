@@ -46,6 +46,10 @@ void LTWindow_Present(const unsigned char* pRGBA, int nWidth, int nHeight);
 // never draws, the beachball appears, and the app looks hung.
 void LTWindow_PumpEvents();
 
+// Only the KEY events waiting, for ILTClient::ClearInput: what was typed while
+// the game was busy (a level load) is still with the system, not in our queue.
+void LTWindow_PumpKeys();
+
 // True once the user has asked to close the window.
 bool LTWindow_ShouldClose();
 // As if the close button had been pressed (the launcher's Cmd-Q; extern "C"

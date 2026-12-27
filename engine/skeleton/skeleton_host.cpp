@@ -681,6 +681,16 @@ static void LTHost_SetInputState(LTBOOL bOn)
     LTCommand_SetInputState(bOn != 0);
 }
 
+// The game calls this when a menu selection, dialogue, cutscene, level load or
+// typed line is over. See LTInput_Clear for what it does -- and does not.
+static LTRESULT LTHost_ClearInput()
+{
+    LTIMPL("ILTClient::ClearInput");
+    LTWindow_PumpKeys();
+    LTInput_Clear();
+    return LT_OK;
+}
+
 
 // The objects the game moves through the client physics -- CMoveMgr's own
 // local object (CMoveMgr.cpp:2074), NOT the client object, which only follows
@@ -1392,6 +1402,7 @@ public:
         // and the player could not walk regardless of the physics under it.
         IsCommandOn         = LTHost_IsCommandOn;
         SetInputState       = LTHost_SetInputState;
+        ClearInput          = LTHost_ClearInput;
         SetListener         = LTHost_SetListener;
         GetListener         = LTHost_GetListener;
         GetAxisOffsets      = LTHost_GetAxisOffsets;
