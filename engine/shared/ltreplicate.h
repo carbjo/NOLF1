@@ -63,7 +63,8 @@ struct LTReplicateHooks
                           const float* pPos3,
                           const float* pQuat4,
                           unsigned int nFlags,
-                          const char* pFilename);
+                          const char* pFilename,
+                          bool bForEffect);
 
     void  (*DestroyClient)(void* hClient);
     void  (*MoveClient)(void* hClient, const float* pPos3, const float* pQuat4);
@@ -95,7 +96,12 @@ void LTReplicate_SetHooks(const LTReplicateHooks* pHooks);
 // The client object mirroring hServer, creating it on first sight. Returns
 // null when there are no hooks, the server object is gone, or the client
 // cannot represent it.
-void* LTReplicate_Ensure(void* hServer);
+//
+// ⚠️ bForEffect: an effect is attached to this object, so the client needs a
+// handle to it even when it is a WORLD MODEL -- the sun and moon flares are
+// (LensFlareFX.cpp). Asked for any other reason a world model still has no
+// mirror, and a client ray that hits a door still reports the world.
+void* LTReplicate_Ensure(void* hServer, bool bForEffect = false);
 
 // The mirror for hServer, or null. Never creates.
 void* LTReplicate_Find(void* hServer);

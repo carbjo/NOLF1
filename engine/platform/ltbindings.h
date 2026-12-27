@@ -65,6 +65,8 @@ void        LTConfig_SetCanSave(bool b);
 
 // The command id bound to a Windows virtual key, or -1.
 int  LTBind_CommandForVK(int nVK);
+// ...to a mouse button (0 left, 1 right, 2 middle), or -1.
+int  LTBind_CommandForMouseButton(int nButton);
 
 // Called by the input pump on every key transition; sets the command state.
 // Returns true when the key was bound to something.
@@ -83,6 +85,8 @@ bool LTBind_OnMouseButton(int nButton, bool bDown);
 // next pump. nDir > 0 is forward.
 bool LTBind_OnWheel(int nDir);
 void LTBind_ReleasePulses();
+// Forgets them without the off: LTInput_Clear sets every command itself.
+void LTBind_DropPulses();
 
 // ---- device tracking --------------------------------------------------- //
 //

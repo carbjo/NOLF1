@@ -126,6 +126,26 @@ namespace
             for (int k = 0; k < 3; ++k) o.m_RGB[k] = -(o.m_RGB[k] > 1.0e-6f ? o.m_RGB[k] : 1.0e-6f);
     }
 
+    // ⚠️ THE DETAIL TEXTURE (LT3DTexture::m_pDetail) of a world draw, for the
+    // draw made while this lives and no other: a model's skin or a sprite can
+    // be the same cached texture. nMode is LTDetailMode(), 0 outside pass 2.
+    struct ScopedDetail
+    {
+        bool m_bSet;
+        ScopedDetail(const LT3DTexture* pTex, const std::map<const LT3DTexture*, unsigned int>& handles, int nMode)
+            : m_bSet(false)
+        {
+            if (!nMode || !pTex || !pTex->m_pDetail) return;
+            std::map<const LT3DTexture*, unsigned int>::const_iterator h = handles.find(pTex->m_pDetail);
+            if (h == handles.end() || !h->second) return;
+            float m[4];
+            for (int k = 0; k < 4; ++k) m[k] = pTex->m_DetailM[k] * LTDetailScale();
+            LTMetal_SetDetail(h->second, m, nMode);
+            m_bSet = true;
+        }
+        ~ScopedDetail() { if (m_bSet) LTMetal_SetDetail(0, 0, 0); }
+    };
+
     // ⚠️ RECORDS ONE WORLD MODEL'S TRIANGLES, per texture, in the order the
     // batcher would have drawn them: its runs are a map by texture POINTER
     // and each run keeps submission order. The static world (HANDOVER 5bu)
@@ -142,10 +162,10 @@ namespace
             ++m_nTris;
         }
         virtual void BeginPoly(size_t q) { m_nPoly = (unsigned int)q; }
-        // ⚠️ An env-mapped polygon is not baked: its coordinates follow the
-        // eye. Kept, and drawn by the frame (5el).
-        virtual bool DeferEnvPoly(size_t q) { m_EnvPolys.push_back((int)q); return true; }
-        std::vector<int> m_EnvPolys;
+        // ⚠️ An env-mapped or panning polygon is not baked: its coordinates
+        // change every frame. Kept, and drawn by the frame (5el).
+        virtual bool DeferPoly(size_t q) { m_LivePolys.push_back((int)q); return true; }
+        std::vector<int> m_LivePolys;
         std::map<const LT3DTexture*, std::vector<LTMetalVert> > m_Runs;
         std::map<const LT3DTexture*, std::vector<unsigned int> > m_RunPoly;   // per triangle (5ea)
         unsigned int m_nPoly = 0;
@@ -257,7 +277,7 @@ namespace
                 if (hb != handles.end() && hb->second != 0)
                     LTMetal_DrawEnvTris(m_pMVP, hb->second, he != handles.end() ? he->second : 0u,
                                         &it->second[0], (int)it->second.size(),
-                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha);
+                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, LTEnvMapOp());
                 it->second.clear();
             }
             for (std::map<const LT3DTexture*, std::vector<LTMetalEnvVert> >::iterator it = m_ChromeRuns.begin();
@@ -270,7 +290,7 @@ namespace
                 if (hb != handles.end() && hb->second != 0)
                     LTMetal_DrawEnvTris(m_pMVP, hb->second, he != handles.end() ? he->second : 0u,
                                         &it->second[0], (int)it->second.size(),
-                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, true);
+                                        pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, 3);
                 it->second.clear();
             }
         }
@@ -283,6 +303,9 @@ namespace
         // ⚠️ THE ENVIRONMENT MAPS (5el): set to CLTWorldScene::m_bEnvActive
         // around pass 2; off, an env-mapped triangle is an ordinary one.
         void SetEnv(bool b) { m_bEnv = b; }
+
+        // ⚠️ THE DETAIL TEXTURES: LTDetailMode() around pass 2, 0 after.
+        void SetDetail(int nMode) { m_nDetail = nMode; }
 
     private:
         void Emit(const LT3DTexture* pTex, std::vector<LTMetalVert>& verts)
@@ -301,6 +324,7 @@ namespace
                 m_pHandles->find(pTex);
             if (h == m_pHandles->end() || h->second == 0) return;
 
+            const ScopedDetail detail(pTex, *m_pHandles, m_nDetail);
             LTMetal_DrawTris(m_pMVP, h->second, &verts[0], (int)verts.size(),
                              pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bBlend,
                              pTex->m_fConstAlpha, pTex->m_bTexAlpha, pTex->m_nBlendOp);
@@ -321,6 +345,7 @@ namespace
         std::vector<LTMetalVert> m_Cur;
         const std::map<const LT3DTexture*, unsigned int>* m_pHandles;
         bool m_bEnv = false;
+        int  m_nDetail = 0;
         std::map<const LT3DTexture*, std::vector<LTMetalEnvVert> > m_EnvRuns;
         const LT3DTexture* m_pChrome = 0;
         const LT3DTexture* m_pChromeEnv = 0;
@@ -504,6 +529,12 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             // ...and a model translucent by its OBJECT's alpha (5cf) uses the
             // object-alpha entries instead, which need their handle as much.
             float fObjAlpha;
+            if (ModelAdditive(pre[i]))
+            {
+                for (size_t k = 0; k < pre[i].m_Textures.size(); ++k)
+                    GetObjectAlphaTexture(pre[i].m_Textures[k], 1.0f, true);
+                continue;
+            }
             if (ModelObjectAlpha(pre[i], pXform, &fObjAlpha))
             {
                 for (size_t k = 0; k < pre[i].m_Textures.size(); ++k)
@@ -584,7 +615,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             DrawModel(rt, I, sm[i], tex, rst, 0, &rec);
             StaticModel& out = m_Static.m_Models[i];
             out.m_nTris = rec.m_nTris;
-            out.m_EnvPolys = rec.m_EnvPolys;
+            out.m_LivePolys = rec.m_LivePolys;
             for (std::map<const LT3DTexture*, std::vector<LTMetalVert> >::iterator it = rec.m_Runs.begin();
                  it != rec.m_Runs.end(); ++it)
             {
@@ -775,8 +806,12 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
             batch.SetMVP(pM);
             batch.SetOrdered(D.m_bOrdered);
+            LTMetal_SetFog(m_FogSky.m_bOn && !D.m_bNoFog, m_FogSky.m_fNear, m_FogSky.m_fFar, m_FogSky.m_RGB);
+            m_bTint = D.m_bTint;
+            for (int k = 0; k < 3; ++k) m_fTint[k] = D.m_fTint[k];
             DrawModel(dummy, pM, *D.m_pModel, D.m_Tex, st,
                       D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, c) : 0, &batch, D.m_ePass);
+            m_bTint = false;
             batch.Flush(m_MetalTex);
             batch.SetOrdered(false);
             if (D.m_bLast) LTMetal_ClearDepth();
@@ -917,6 +952,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
             std::map<const LT3DTexture*, unsigned int>::const_iterator h = m_MetalTex.find(pTex);
             if (!pTex || h == m_MetalTex.end() || h->second == 0) return;
+            const ScopedDetail detail(pTex, m_MetalTex, LTDetailMode());
             LTMetal_DrawTrisFromIndexed(pM, h->second, m_Static.m_nBuffer, nIB, (int)nFirst, (int)nCount,
                                         pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bBlend,
                                         pTex->m_fConstAlpha, pTex->m_bTexAlpha, pTex->m_nBlendOp);
@@ -953,6 +989,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             if (IsSkyModel(&mdl[i])) continue;
             if (!Drawable(mdl[i], pXform)) continue;
             { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
+            float fTint[3];
+            if (ModelAdditive(mdl[i]) || BrushTinted(mdl[i], pXform, fTint)) continue;   // pass 4, or below
             const StaticModel& sm = m_Static.m_Models[i];
             st.m_nWorldTris += sm.m_nTris;
             if (sm.m_Runs.empty()) continue;
@@ -999,16 +1037,23 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         // ⚠️ THE ENVIRONMENT-MAPPED POLYGONS (5el) the recorder left out:
         // drawn every frame through DrawModel -- the same surface rules --
         // with their coordinates from the eye, model by model. With the
-        // option off they are ordinary triangles through the same path.
+        // option off they are ordinary triangles through the same path, and
+        // so are the panning ones, which are left out for the same reason.
         const bool bEnvOn = LTEnvMapsEnabled();
         m_bEnvActive = bEnvOn;
         batch.SetEnv(bEnvOn);
+        batch.SetDetail(LTDetailMode());
         for (size_t i = 0; i < mdl.size() && i < m_Static.m_Models.size(); ++i)
         {
             const StaticModel& sm = m_Static.m_Models[i];
-            if (sm.m_EnvPolys.empty() || IsSkyModel(&mdl[i])) continue;
+            // ⚠️ A model with a COLOUR of its own is drawn here whole: it can
+            // change every frame, and the recorded vertices hold none.
+            float fTint[3];
+            const bool bTinted = BrushTinted(mdl[i], pXform, fTint);
+            if ((sm.m_LivePolys.empty() && !bTinted) || IsSkyModel(&mdl[i])) continue;
             if (!Drawable(mdl[i], pXform)) continue;
             { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
+            if (ModelAdditive(mdl[i])) continue;
             const LTWorldModelHeader& M = mdl[i];
             std::vector<const LT3DTexture*> tex(M.m_Textures.size(), (const LT3DTexture*)0);
             for (size_t k = 0; k < M.m_Textures.size(); ++k)
@@ -1027,11 +1072,13 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
             }
             batch.SetMVP(pM);
-            DrawModel(dummy, pM, M, tex, st, &sm.m_EnvPolys, &batch, kPassOpaque);
+            const ModelTint tint(*this, M, pXform);
+            DrawModel(dummy, pM, M, tex, st, bTinted ? 0 : &sm.m_LivePolys, &batch, kPassOpaque);
             batch.Flush(m_MetalTex);
             if (bMoved) LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
         }
         batch.SetEnv(false);
+        batch.SetDetail(0);
         m_bEnvActive = false;
         batch.SetMVP(MVP);
     }
@@ -1041,13 +1088,16 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     // ⚠️ THE ENVIRONMENT MAPS (5el) for this walk -- see m_bEnvActive.
     m_bEnvActive = LTEnvMapsEnabled();
     batch.SetEnv(m_bEnvActive);
+    batch.SetDetail(LTDetailMode());
     for (size_t i = 0; i < mdl.size(); ++i)
     {
         if (IsSkyModel(&mdl[i])) continue;
         if (!Drawable(mdl[i], pXform)) continue;
         { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
+        if (ModelAdditive(mdl[i])) continue;                                // pass 4 too
 
         const LTWorldModelHeader& M = mdl[i];
+        const ModelTint tint(*this, M, pXform);
         std::vector<const LT3DTexture*> tex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
             tex[k] = GetTexture(M.m_Textures[k]);
@@ -1095,6 +1145,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     }
     batch.Flush(m_MetalTex);
     batch.SetEnv(false);
+    batch.SetDetail(0);
     m_bEnvActive = false;
     }   // LT_WORLDSTATIC=0
     LTMetal_SetDynLights(0);        // pass 2 only (5ey)
@@ -1290,7 +1341,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             sd.m_nLights = pLight->m_nLights;
             for (int k = 0; k < 3; ++k) sd.m_Ambient[k] = pLight->m_Ambient[k];
             for (int l = 0; l < pLight->m_nLights && l < 8; ++l)
-                for (int k = 0; k < 3; ++k) { sd.m_Dir[l][k] = pLight->m_Dir[l][k]; sd.m_Color[l][k] = pLight->m_Color[l][k]; }
+            {
+                for (int k = 0; k < 3; ++k)
+                { sd.m_Dir[l][k] = pLight->m_Dir[l][k]; sd.m_Color[l][k] = pLight->m_Color[l][k]; sd.m_Pos[l][k] = pLight->m_Pos[l][k]; }
+                sd.m_InvR2[l] = pLight->m_InvR2[l];
+            }
         }
 
         // Each piece in order -- Draw's order -- with its skin's own state,
@@ -1401,7 +1456,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 if (!SphereVisibleNow(pos, r * s)) continue;
             }
 
-            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp);
+            PropLook look;                  // the software pass's light, not re-derived
+            AskPropLook(i, sModelName, nBlendOp, pos, scale, look);
+            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp, !look.m_bTexture);
             if (!pM) continue;
 
             ensureSkins(pM);
@@ -1484,12 +1541,13 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             // site in ltworldrender.cpp; this must not re-derive it.
             const LTModelDraw::LTModelChrome* pChrome =
                 (bChromeOK && !bTranslucentPass && ObjectChrome(i)) ? &chrome : 0;     // 5en
-            if (pChrome || !gpuDraw(pM, ObjMVP, World, PropPose(i, pM), 0, LTPropMirrorModel()))
+            const LTModelDraw::LTModelLighting* pLight = LightProp(look, pM->m_Model, World);
+            if (pChrome || !gpuDraw(pM, ObjMVP, World, PropPose(i, pM), pLight, LTPropMirrorModel()))
             {
                 batch.SetChrome(pChrome ? pChrome->m_pEnv : 0);
                 LTModelDraw::Draw(dummy, pM->m_Model, ObjMVP, World,
                                   pM->m_nSkins ? pM->m_Skins : 0, pM->m_nSkins,
-                                  0, false, PropPose(i, pM), &batch, false, 0, LTPropMirrorModel(),
+                                  0, false, PropPose(i, pM), &batch, false, pLight, LTPropMirrorModel(),
                                   pChrome);
                 batch.SetChrome(0);
             }
@@ -1638,10 +1696,13 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
         if (bObjAlpha && fObjAlpha <= 0.0f) continue;
         if (!bObjAlpha && !HasBlendedSurface(M)) continue;  // the overwhelming majority
+        const bool bAdd = ModelAdditive(M);
+        const ModelTint tint(*this, M, pXform);
 
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
-            btex[k] = bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
+            btex[k] = bAdd      ? GetObjectAlphaTexture(M.m_Textures[k], 1.0f, true)
+                    : bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
                                 : GetTexture(M.m_Textures[k], true);
 
         float Local[16], ModelMVP[16];
@@ -1653,9 +1714,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         }
 
         batch.SetMVP(pUse);
+        if (bAdd) LTMetal_SetFog(false, m_FogWorld.m_fNear, m_FogWorld.m_fFar, m_FogWorld.m_RGB);
         DrawModel(dummy, pUse, M, btex, st, BuildBackToFrontOrder(M, pEye3),
-                  &batch, bObjAlpha ? kPassAll : kPassBlended);
+                  &batch, bObjAlpha || bAdd ? kPassAll : kPassBlended);
         batch.Flush(m_MetalTex);
+        if (bAdd) LTMetal_SetFog(m_FogWorld.m_bOn, m_FogWorld.m_fNear, m_FogWorld.m_fFar, m_FogWorld.m_RGB);
     }
 
     // ---- pass 5: TRANSLUCENT MODELS ------------------------------------- //

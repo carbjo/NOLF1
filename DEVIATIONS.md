@@ -5,21 +5,57 @@ DLL from the NOLF 1 v1.003 mod SDK) and runs it on a **new engine** behind
 LithTech 2's own interface. The goal is to stay as close to the original as
 possible. This file lists every place where it does not, in two parts:
 
-1. **Behaviour differences** (E-001 to E-020): where the game looks or plays
+1. **Behaviour differences** (E-001 to E-024): where the game looks or plays
    differently from the Windows version. Most of them are in the engine. Only
-   four change the game's own source code (E-002, E-013, E-014, E-020). Where it
+   five change the game's own source code (E-002, E-013, E-014, E-020, E-024). Where it
    makes sense, an environment variable switches back to the original behaviour.
 2. **Source fixes** (D-001 to D-037): changes to the original sources that were
    needed to build 2000-era Win32/MSVC code with clang for 64-bit macOS. None
    of them is meant to change what the game does.
 
 Changes in the game's own sources are marked in the code:
-`// PORT:` for the build fixes, `// PORT-BEHAVIOUR:` for the four behaviour
+`// PORT:` for the build fixes, `// PORT-BEHAVIOUR:` for the five behaviour
 changes, so `grep -rn 'PORT-BEHAVIOUR' NOLF/` finds exactly those.
 
 ---
 
 ## Part 1 — Behaviour differences
+
+### E-024 — the HUD keeps a size of the time at any resolution *(game source change)*
+The game draws its HUD in screen pixels, so the higher the resolution, the
+smaller it is: at a MacBook's native size it was about half as tall as at
+800x600. With Metal the port now lays the interface out at most 600 lines high,
+in the shape of the window or display, and scales it up; it follows when full
+screen is switched on or off. So the HUD stands at the real edges also when the
+chosen resolution has another shape than the display. The 3D is still drawn at
+the display's full resolution, with the chosen resolution's angle of view. The
+software renderer is unchanged. `LT_HUDLINES=768` picks another height (480 or
+more).
+Files: `NOLF/ClientShellDLL/InterfaceResMgr.cpp` (the size the interface is laid
+out to) and `GameClientShell.cpp` (`Update`: laid out again when that changes);
+the rest is in the engine.
+Original: `LT_HUDLINES=0`.
+
+### E-023 — metal and other shiny walls always reflect
+On Windows, the sheen on shiny walls follows the Environment map option (off in
+the Low and Medium presets). The port keeps it on. The menu option still shows
+and saves its value, but it no longer changes anything. Engine only.
+Original: `LT_ENVMAPCONSOLE=1`.
+
+### E-022 — the strongest lights light a character
+At most four lights with a direction of their own light a character or an object;
+the rest of the level's light has no direction. Where more than four reach it,
+the original takes them in the order of its own level tree. The port takes the
+four strongest. This happened for 1.6 % of the places objects were drawn at in
+the 61 campaign and training levels, and for 1.2 % of the 5557 props placed in
+them. Engine only. No switch for the original.
+
+### E-021 — a level without a sun has no sun
+A level's sun lights the characters and objects in it. The original never turned
+it off again: a level without a sun of its own kept the colour of the last one,
+so how its characters looked depended on which level you came from. The port
+starts every level without a sun and lets the level set its own. Engine only.
+No switch for the original.
 
 ### E-020 — acid, gas and electricity hurt the same above 80 fps *(game source change)*
 A damaging volume hurts through short overlapping doses, one per frame, and the

@@ -216,6 +216,13 @@ public:
     // detail maps and environment mapping.
     const char*         GetCommandString() const { return m_sCommand.c_str(); }
 
+    // The first argument of one command in it, "" when the command is not there:
+    // GetCommandArg("DetailTex") of `DetailTex Tex\X.dtx;AlphaRef 96` is
+    // `Tex\X.dtx`. ⚠️ The original's rule (ConParse, LT2/sdk/inc/ltbasedefs.h):
+    // commands end at a ';' or a control character, arguments at a space, and
+    // only the FIRST word of a command names it, in any case.
+    std::string         GetCommandArg(const char* pCommand) const;
+
     // m_Extra accessors, named as the donor names them (dtxmgr_lib.h:70-96).
     unsigned int        GetTextureGroup() const { return m_Extra[0]; }
     unsigned int        GetNumMipmapsToUse() const { return m_Extra[1]; }

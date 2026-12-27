@@ -672,6 +672,8 @@ static void LTHost_GetAxisOffsets(LTFLOAT* pOffsets)
 
 // Defined with the sound host below (they need g_pHostSound).
 static void LTHost_SetListener(LTBOOL bInClient, LTVector* pPos, LTRotation* pRot);
+static LTRESULT LTHost_SndSetPosition(HLTSOUND h, LTVector* pPos);
+static LTRESULT LTHost_SndGetPosition(HLTSOUND h, LTVector* pPos);
 static void LTHost_GetListener(LTBOOL* pInClient, LTVector* pPos, LTRotation* pRot);
 
 // ⚠️ The command state the whole movement system reads. See ltinput.h.
@@ -684,6 +686,16 @@ static LTBOOL LTHost_IsCommandOn(int nCommand)
 static void LTHost_SetInputState(LTBOOL bOn)
 {
     LTCommand_SetInputState(bOn != 0);
+}
+
+// The game calls this when a menu selection, dialogue, cutscene, level load or
+// typed line is over. See LTInput_Clear for what it does -- and does not.
+static LTRESULT LTHost_ClearInput()
+{
+    LTIMPL("ILTClient::ClearInput");
+    LTWindow_PumpKeys();
+    LTInput_Clear();
+    return LT_OK;
 }
 
 
@@ -1261,7 +1273,25 @@ static void LTHost_UpdateFog()
     // option writes EnvMapWorld (FolderAdvDisplay.cpp:198); d3d.ren registers
     // it at 1. The env coordinates are scaled by DetailTextureScale (autoexec
     // 1.0; d3d.ren's own default 0.2).
-    LTWorldSetEnvMaps(F("EnvMapWorld", 1.0f) != 0.0f, F("DetailTextureScale", 0.2f));
+    // ⚠️ ALWAYS ON (user 2026-12-27, DEVIATIONS E-023), as the mirrors above:
+    // the Low and Medium presets switch it off, and the settings file that
+    // comes with the game's files is a Medium one.
+    // LT_ENVMAPCONSOLE=1 = follow EnvMapWorld as before (says so).
+    {
+        static const bool s_bConsole = []() {
+            const bool b = (getenv("LT_ENVMAPCONSOLE") != 0);
+            if (b) { printf("[LT3D] LT_ENVMAPCONSOLE=1 -- wall reflections follow EnvMapWorld (old)\n"); fflush(stdout); }
+            return b; }();
+        LTWorldSetEnvMaps(s_bConsole ? (F("EnvMapWorld", 1.0f) != 0.0f) : true, F("DetailTextureScale", 0.2f));
+    }
+    // ⚠️ DETAIL TEXTURES: the game's "Detail Textures" option writes
+    // DetailTextures (FolderAdvDisplay.cpp:197). d3d.ren also registers a
+    // DetailTextureAngle that no known code of it reads: the angle that counts
+    // is the DTX's own.
+    LTWorldSetDetailTextures(F("DetailTextures", 1.0f) != 0.0f, F("DetailTextureAdd", 1.0f) != 0.0f,
+                             F("DetailTextureScale", 0.2f));
+    // The sun on models: d3d.ren's own switches and defaults.
+    LTWorldSetSunRule(F("ModelApplySun", 1.0f) != 0.0f, F("ModelSunVariance", 0.05f));
     // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option writes
     // EnvMapEnable (FolderAdvDisplay.cpp:199; d3d.ren registers it at 0);
     // the level's chrome map arrives as the console line `EnvMap <dtx>`
@@ -1311,6 +1341,40 @@ static void LTHost_UpdateFog()
 class LTSkeletonClient : public LTStub_ILTClient
 {
 public:
+    // The sun on models (ltworldrender.h). The game sets the direction from its
+    // time of day (GameClientShell.cpp, MID_TIMEOFDAYCOLOR); the level's
+    // StaticSunLight sets both, through the engine.
+    LTRESULT GetGlobalLightDir(LTVector& dir) override
+    {
+        LTIMPL("ILTClient::GetGlobalLightDir");
+        float d[3];
+        LTWorldGetSun(d, 0);
+        dir.Init(d[0], d[1], d[2]);
+        return LT_OK;
+    }
+    LTRESULT SetGlobalLightDir(LTVector dir) override
+    {
+        LTIMPL("ILTClient::SetGlobalLightDir");
+        const float d[3] = { dir.x, dir.y, dir.z };
+        LTWorldSetSunDir(d);
+        return LT_OK;
+    }
+    LTRESULT GetGlobalLightColor(LTVector& color) override
+    {
+        LTIMPL("ILTClient::GetGlobalLightColor");
+        float c[3];
+        LTWorldGetSun(0, c);
+        color.Init(c[0], c[1], c[2]);
+        return LT_OK;
+    }
+    LTRESULT SetGlobalLightColor(LTVector color) override
+    {
+        LTIMPL("ILTClient::SetGlobalLightColor");
+        const float c[3] = { color.x, color.y, color.z };
+        LTWorldSetSunColor(c);
+        return LT_OK;
+    }
+
     // ⚠️ THE SERVER'S GAME CONSOLE, READ BY THE CLIENT (HANDOVER 5bo). Both
     // were stubs (0 / NULL), so CGameClientShell::ResetGlobalFog mirrored
     // "FogEnable 0" -- and "FarZ 0" -- into the client on EVERY level: no
@@ -1397,6 +1461,7 @@ public:
         // and the player could not walk regardless of the physics under it.
         IsCommandOn         = LTHost_IsCommandOn;
         SetInputState       = LTHost_SetInputState;
+        ClearInput          = LTHost_ClearInput;
         SetListener         = LTHost_SetListener;
         GetListener         = LTHost_GetListener;
         GetAxisOffsets      = LTHost_GetAxisOffsets;
@@ -1434,6 +1499,8 @@ public:
         InitSound        = LTHost_SndInit;
         KillSound        = LTHost_SndKill;
         KillSoundLoop    = LTHost_SndKillLoop;
+        SetSoundPosition = LTHost_SndSetPosition;
+        GetSoundPosition = LTHost_SndGetPosition;
         PauseSounds      = LTHost_SndPause;
         ResumeSounds     = LTHost_SndResume;
         GetSoundDuration = LTHost_SndDuration;
@@ -2241,6 +2308,22 @@ static bool LTHost_SFXAllowed(unsigned int nId)
                 if (b) { printf("[HOST] LT_NOSUNGLASSFX=1 -- mine and laser-trigger effects dropped (old)\n"); fflush(stdout); }
                 return b; }();
             if (!s_bNoSun) { allow.insert(40); allow.insert(39); }
+
+            // ⚠️ THREE MORE THE GATE HAD KEPT OUT (audit.py's `sfx:` check,
+            // 2026-12-27) -- silently, so nobody had missed them:
+            //   28 SFX_LIGHTNING_ID    electric arcs and lightning bolts, M05,
+            //                          M08S02, M09S03
+            //   33 SFX_SEARCHLIGHT_ID  the beam, its light and its glare, eight
+            //                          campaign levels (M08S02 lights Inge)
+            //   38 SFX_BODY_ID         the thud of a body hitting the ground
+            //                          (BodyFX.cpp:206) and its fade
+            // SFX_PLAYERVEHICLE_ID (42) stays out: CPlayerVehicleFX::Update
+            // does nothing in this game. LT_NOGATEDSFX=1 = dropped (says so).
+            static const bool s_bNoGated = []() {
+                const bool b = (getenv("LT_NOGATEDSFX") != 0);
+                if (b) { printf("[HOST] LT_NOGATEDSFX=1 -- lightning, searchlight and body effects dropped (old)\n"); fflush(stdout); }
+                return b; }();
+            if (!s_bNoGated) { allow.insert(28); allow.insert(33); allow.insert(38); }
         }
     }
 
@@ -2335,7 +2418,7 @@ static bool LTHost_DeliverToClient(CLTMessage* pMsg)
             if (!LTHost_SFXAllowed(pMsg->SFXId())) return false;
 
             void* hServer = LTServerHost_HandleOf(pMsg->m_pSFXObject);
-            void* hClient = LTReplicate_Ensure(hServer);
+            void* hClient = LTReplicate_Ensure(hServer, true);
             if (!hClient) return false;
             // LT_SFXTRACE=1 -- an attached effect delivered to a client object
             // that has already had one (LT2 delivers an object's effect once,
@@ -2413,9 +2496,9 @@ namespace
 
     void* Rep_CreateClient(unsigned int nType, const float* pPos3,
                            const float* pQuat4, unsigned int nFlags,
-                           const char* pFile)
+                           const char* pFile, bool bForEffect)
     {
-        return LTScene_CreateMirror(nType, pPos3, pQuat4, nFlags, pFile);
+        return LTScene_CreateMirror(nType, pPos3, pQuat4, nFlags, pFile, bForEffect);
     }
 
     // ⚠️ THE GAME IS TOLD BEFORE ITS OBJECT GOES -- the reference's
@@ -2669,6 +2752,23 @@ static void LTHost_SndKill(HLTSOUND h)
 static void LTHost_SndKillLoop(HLTSOUND h)
 {
     if (g_pHostSound) g_pHostSound->KillSoundLoop(h);
+}
+
+// The game moves some sounds itself: a flying projectile, the player's own
+// motorcycle, steam on a moving pipe. A stub left them where they began.
+static LTRESULT LTHost_SndSetPosition(HLTSOUND h, LTVector* pPos)
+{
+    LTIMPL("ILTClient::SetSoundPosition");
+    static const bool s_bOld = (getenv("LT_NOSNDFOLLOW") != 0);     // said by the server host
+    if (s_bOld || !g_pHostSound) return LT_ERROR;
+    return g_pHostSound->SetSoundPosition(h, pPos);
+}
+
+static LTRESULT LTHost_SndGetPosition(HLTSOUND h, LTVector* pPos)
+{
+    LTIMPL("ILTClient::GetSoundPosition");
+    if (!g_pHostSound) return LT_ERROR;
+    return g_pHostSound->GetSoundPosition(h, pPos);
 }
 
 static void LTHost_SndPause()
@@ -2983,6 +3083,39 @@ static void LTHost_GodTick(int nFrame)
         LTMessage_End(pCheat, MESSAGE_GUARANTEED);
         printf("[GOD] frame %d: god mode toggled (MID_PLAYER_CHEAT, CHEAT_GOD)\n", nFrame);
         fflush(stdout);
+    }
+}
+
+// ⚠️ EVERYBODY'S FOOTSTEPS BUT YOUR OWN, AND THE THUD OF A BODY (2026-12-27).
+// Both are played by the client's game when an animation crosses a key
+// (CharacterFX.cpp:1446, BodyFX.cpp:206), and the client's copies of the
+// server's models do not animate -- so enemies walked in silence. The keys the
+// server crossed this frame go to each copy that asked (CF_NOTIFYMODELKEYS,
+// 1<<1). After the sync, so the copy stands where the foot falls.
+// LT_NOCLIENTKEYS=1 = none delivered (old; says so).
+static void LTHost_DeliverServerKeys(IClientShell* pShell, bool bWorldStarted)
+{
+    static std::vector<LTServerClientKey> keys;
+    LTServerHost_TakeClientKeys(keys);
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOCLIENTKEYS") != 0);
+        if (b) { printf("[HOST] LT_NOCLIENTKEYS=1 -- other characters' footsteps and body falls silent (old)\n"); fflush(stdout); }
+        return b; }();
+    if (s_bOff || bWorldStarted || !pShell) return;     // the old world's keys
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        void* hClient = LTReplicate_Find(keys[i].m_hServer);
+        if (!hClient || !(LTScene_GetClientFlags(hClient) & 2u)) continue;
+        std::vector<char*> argv;
+        for (size_t k = 0; k < keys[i].m_Args.size(); ++k)
+            argv.push_back((char*)keys[i].m_Args[k].c_str());
+        if (argv.empty()) continue;
+        ArgList args;
+        args.argv = &argv[0];
+        args.argc = (int)argv.size();
+        static const bool s_bTrace = (getenv("LT_KEYTRACE") != 0);
+        if (s_bTrace) { printf("[MKEY] server's: %s\n", argv[0]); fflush(stdout); }
+        pShell->OnModelKey((HLOCALOBJ)hClient, &args);
     }
 }
 
@@ -3450,7 +3583,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             // ⚠️ `ModelAdd` -- the constant light every model gets. The
             // shipped config says "50 50 50"; whatever the config says wins,
             // because the model light is the engine's and the engine reads it
-            // from here. See CLTWorldScene::BuildModelLights.
+            // from here. See CLTWorldScene::ComputeModelLighting.
             if (LTConsoleVar* pMA = LTGetConsole()->Find("ModelAdd"))
             {
                 float rgb[3] = { 50.0f, 50.0f, 50.0f };
@@ -3804,10 +3937,12 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             LTWorldScene_SetLiveQuery(&LTServerHost_WorldObjectLive);
             LTWorldScene_SetLivePoseQuery(&LTServerHost_WorldObjectPose);
             LTWorldScene_SetLiveAnimQuery(&LTServerHost_WorldObjectAnim);
+            LTWorldScene_SetLiveLookQuery(&LTServerHost_WorldObjectLook);
             LTServerHost_SetSoundQueries(&LTHost_SrvSndDone,
                                          &LTHost_SrvSndDuration,
                                          &LTHost_SndKill,
-                                         &LTHost_SndKillLoop);
+                                         &LTHost_SndKillLoop,
+                                         &LTHost_SndSetPosition);
 
             // ⚠️ THE CLOCK IS ADVANCED HERE, ONCE PER FRAME, and nowhere else.
             // In fixed-step mode that is what makes the run reproducible: N
@@ -4247,11 +4382,32 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                     }
                     if (s_nPumpOrder != 1) LTMessage_PumpClient();
 
+                    // The level's sun, after the game's own messages.
+                    {
+                        float sunDir[3], sunRGB[3], fBright = 1.0f;
+                        if (LTServerHost_TakeSun(sunDir, sunRGB, &fBright))
+                        {
+                            LTWorldSetSunDir(sunDir);
+                            LTWorldSetSunColor(sunRGB);
+                            // The packet's third part: BrightScale is the
+                            // client's global light scale (1 in the campaign,
+                            // below it in five multiplayer maps). The game's own
+                            // light scales replace it as play starts
+                            // (LightScaleMgr's Enable), there as here.
+                            if (LTSunlightEnabled())
+                            {
+                                const float s[3] = { fBright, fBright, fBright };
+                                LTGetScene()->SetGlobalLightScale(s);
+                            }
+                        }
+                    }
+
                     // ⚠️ AFTER the server has run and BEFORE the frame is
                     // drawn. A mirror synced after the draw is a frame behind,
                     // which is invisible standing still and very visible on a
                     // camera move -- which is exactly what this is for.
                     LTReplicate_Sync();
+                    LTHost_DeliverServerKeys(pShell, bWorldStarted);
 
                     // ⚠️ MIRROR THE SERVER'S PLAYER ONTO THE CLIENT'S.
                     // The server owns where the player is; the client's copy is
@@ -4342,6 +4498,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                 else
                 {
                     LTHost_UpdateFog();
+                    LTGetNullRender()->FollowOutput();
                     pShell->Update();
 
                     // ⚠️ THE PARTICLES MOVE AFTER THE SHELL'S UPDATE, where the
@@ -4467,22 +4624,14 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                     if (i == s_nRF) LTWindow_SetContentSize(s_nRW, s_nRH);
                 }
 
+                // Capture or release the mouse as the game's screen of this
+                // frame needs it; walk mode decides for itself (Tab).
+                if (!LTWorldWalk_Active()) LTGetNullCursor()->UpdateMouseLook();
+
                 if (bWindow)
                 {
                     LTGetNullRender()->PresentToWindow();
                     LTComp_FrameEnd();
-#if TARGET_OS_IPHONE
-                    // CInterfaceMgr::UseCursor sets this at every change, with
-                    // either kind of cursor: 0 = the player points at things.
-                    if (!LTWorldWalk_Active())
-                    {
-                        const LTConsoleVar* pCC = LTGetConsole()->Find("CursorCenter");
-                        // And with the controls off (the loading and "mission
-                        // failed" screens) a tap is a click, which ends them.
-                        LTWindow_SetMouseLook(pCC && LTGetConsole()->GetFloat(pCC) != 0.0f
-                                              && (LTCommand_GetInputState() || LTWindow_GetCinematic()));
-                    }
-#endif
                     LTWindow_PumpEvents();
 
                     // ⚠️ THE TITLE BAR: which renderer draws the 3D view, and

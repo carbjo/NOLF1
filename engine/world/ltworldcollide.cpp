@@ -950,10 +950,11 @@ bool CLTWorldCollide::RayStatic(const float* o, const float* d, float fLen, bool
 // when the segment does not pass within kRayPad of its box; the rest are
 // tested in the old order, so a tie still goes to the same triangle.
 bool CLTWorldCollide::RayDynamic(const float* o, const float* d, bool bCull,
-                                 float* pBest, float* pNormal3) const
+                                 float* pBest, float* pNormal3, unsigned int* pPoly) const
 {
     const std::vector<float>& dyn = m_bDynRay ? m_DynRay : m_Dyn;     // DEVIATIONS E-008
     const std::vector<float>& box = m_bDynRay ? m_DynRayBox : m_DynBox;
+    const std::vector<unsigned int>& polys = m_bDynRay ? m_DynRayPoly : m_DynPoly;
     const size_t nDyn = dyn.size() / 9;
     const bool bFront = !TwoSidedDoors();
     if (box.size() != ((nDyn + kDynBlock - 1) / kDynBlock) * 6) bCull = false;
@@ -967,7 +968,10 @@ bool CLTWorldCollide::RayDynamic(const float* o, const float* d, bool bCull,
             const float* v = &dyn[i * 9];
             float t, n[3];
             if (SegTri(o, d, *pBest, v, v+3, v+6, &t, n, bFront) && t < *pBest)
-            { *pBest = t; for (int k=0;k<3;++k) pNormal3[k]=n[k]; bWon = true; }
+            {
+                *pBest = t; for (int k=0;k<3;++k) pNormal3[k]=n[k]; bWon = true;
+                if (pPoly) *pPoly = (i < polys.size()) ? polys[i] : 0u;
+            }
         }
     }
     return bWon;
@@ -981,9 +985,10 @@ void CLTWorldCollide::SetDynamic(const std::vector<float>& tris)
     BlockBoxes(m_Dyn, m_DynBox);
 }
 
-void CLTWorldCollide::SetDynamicRay(const std::vector<float>& tris)
+void CLTWorldCollide::SetDynamicRay(const std::vector<float>& tris, const std::vector<unsigned int>& polys)
 {
     m_DynRay = tris;
+    m_DynRayPoly = polys;
     m_bDynRay = true;
     BlockBoxes(m_DynRay, m_DynRayBox);
 }
@@ -998,7 +1003,15 @@ bool CLTWorldCollide::RaySegment(const float* pFrom3, const float* pTo3,
                                  float* pPoint3, float* pNormal3, float* pT,
                                  unsigned int* pPolyId) const
 {
+    return RaySegment(pFrom3, pTo3, pPoint3, pNormal3, pT, pPolyId, 0);
+}
+
+bool CLTWorldCollide::RaySegment(const float* pFrom3, const float* pTo3,
+                                 float* pPoint3, float* pNormal3, float* pT,
+                                 unsigned int* pPolyId, unsigned int* pDoorPoly) const
+{
     unsigned int nBestPoly = 0;
+    if (pDoorPoly) *pDoorPoly = 0;
     if (!pFrom3 || !pTo3) return false;
 
     float d[3] = { pTo3[0]-pFrom3[0], pTo3[1]-pFrom3[1], pTo3[2]-pFrom3[2] };
@@ -1047,7 +1060,7 @@ bool CLTWorldCollide::RaySegment(const float* pFrom3, const float* pTo3,
     const bool  bStatic = bHit;
     const std::vector<float>& dyn = m_bDynRay ? m_DynRay : m_Dyn;     // DEVIATIONS E-008
     const size_t nDyn = dyn.size() / 9;
-    if (RayDynamic(pFrom3, d, !s_bBrute, &fBest, nBest)) { bHit = true; nBestPoly = 0; }
+    if (RayDynamic(pFrom3, d, !s_bBrute, &fBest, nBest, pDoorPoly)) { bHit = true; nBestPoly = 0; }
 
     // LT_RAYGRIDDIFF=1 -- the whole answer (world and doors) again the other
     // way; any difference in hit, t, normal or polygon is listed (5ee).

@@ -622,6 +622,52 @@ int main(int argc, char** argv)
     }
 
     // ----------------------------------------------------------------- //
+    // A light near a model: colour x N.L x (1 - d^2/r^2), d each vertex's own.
+    // ----------------------------------------------------------------- //
+    printf("\n--- a light near a model ---\n");
+    {
+        struct Keep : public LTModelDraw::ISink
+        {
+            std::vector<float> m_Pos, m_Rgb;
+            void Tri(const LT3DTexture*, const float p[3][3], const LT3DVert* v) override
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    for (int k = 0; k < 3; ++k) m_Pos.push_back(p[i][k]);
+                    m_Rgb.push_back(v[i].m_R); m_Rgb.push_back(v[i].m_G); m_Rgb.push_back(v[i].m_B);
+                }
+            }
+        } same, near1;
+        CLTABCModel m;
+        check(m.LoadThroughFileMgr(&fm, "chars\\models\\Hero_CasualM1.abc"), "Hero_CasualM1.abc loads");
+        std::vector<unsigned char> px(16*16*4); std::vector<float> zb(16*16);
+        LT3DTarget t; memset(&t, 0, sizeof(t));
+        t.m_pRGBA = &px[0]; t.m_pDepth = &zb[0]; t.m_Width = 16; t.m_Height = 16;
+        float I[16]; LT3D::Identity(I);
+        LTModelDraw::LTModelLighting L; memset(&L, 0, sizeof(L));
+        L.m_nLights = 1;
+        L.m_Dir[0][2] = -1.0f;                              // from +Z towards the model
+        L.m_Pos[0][1] = 20.0f; L.m_Pos[0][2] = 40.0f;
+        for (int k = 0; k < 3; ++k) L.m_Color[0][k] = 0.25f * (k + 1);
+        LTModelDraw::Draw(t, m, I, I, 0, 0, 0, false, 0, &same, false, &L, 0);
+        L.m_InvR2[0] = 1.0f / (60.0f * 60.0f);
+        LTModelDraw::Draw(t, m, I, I, 0, 0, 0, false, 0, &near1, false, &L, 0);
+        int nLit = 0, nOut = 0, nWrong = 0;
+        for (size_t v = 0; v < same.m_Rgb.size() / 3 && same.m_Rgb.size() == near1.m_Rgb.size(); ++v)
+        {
+            const float* p = &near1.m_Pos[v*3];
+            const float d2 = p[0]*p[0] + (p[1]-20.0f)*(p[1]-20.0f) + (p[2]-40.0f)*(p[2]-40.0f);
+            const float f = d2 < 3600.0f ? 1.0f - d2 / 3600.0f : 0.0f;
+            if (same.m_Rgb[v*3+2] > 0.0f) ++(f > 0.0f ? nLit : nOut);
+            for (int k = 0; k < 3; ++k)
+                if (fabs(near1.m_Rgb[v*3+k] - same.m_Rgb[v*3+k] * f) > 1e-4f) { ++nWrong; break; }
+        }
+        printf("        %d corners in its reach, %d facing it beyond, %d wrong\n", nLit, nOut, nWrong);
+        check(nLit > 100 && nOut > 100, "a light at her chest reaches some of her and not her feet");
+        check(nWrong == 0, "each corner gets it by its own distance");
+    }
+
+    // ----------------------------------------------------------------- //
     // Negative controls. Each of these must be REFUSED.
     // ----------------------------------------------------------------- //
     printf("\n--- negative controls ---\n");

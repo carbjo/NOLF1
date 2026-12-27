@@ -99,15 +99,16 @@ void* LTReplicate_Find(void* hServer)
 }
 
 
-void* LTReplicate_Ensure(void* hServer)
+void* LTReplicate_Ensure(void* hServer, bool bForEffect)
 {
     if (!g_bHooked || !hServer) return 0;
 
     std::map<void*, Mirror>::iterator it = g_Map.find(hServer);
     if (it != g_Map.end()) return it->second.m_hClient;
 
-    // Already known to be un-mirrorable. See g_Refused.
-    if (g_Refused.find(hServer) != g_Refused.end()) return 0;
+    // Already known to be un-mirrorable. See g_Refused. An effect may be
+    // granted what an earlier question was refused, so it asks again.
+    if (!bForEffect && g_Refused.find(hServer) != g_Refused.end()) return 0;
 
     unsigned int nType = 0, nFlags = 0, nUser = 0;
     float pos[3] = { 0.0f, 0.0f, 0.0f };
@@ -140,7 +141,7 @@ void* LTReplicate_Ensure(void* hServer)
         return b; }();
     void* hAdopt = (!s_bOldMirror && g_pPlayerHook) ? g_pPlayerHook(hServer) : 0;
 
-    void* hClient = hAdopt ? hAdopt : g_Hooks.CreateClient(nType, pos, quat, nFlags, pFile);
+    void* hClient = hAdopt ? hAdopt : g_Hooks.CreateClient(nType, pos, quat, nFlags, pFile, bForEffect);
     if (!hClient)
     {
         // ⚠️ NOT AN ERROR. The client scene answers null for a type it cannot

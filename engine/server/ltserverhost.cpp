@@ -357,6 +357,8 @@ namespace
         return (g_pCommandFn && g_pCommandFn(nCommand)) ? LTTRUE : LTFALSE;
     }
     LTServerSoundKillFn g_pSoundKillLoopFn = 0;
+    LTServerSoundMoveFn g_pSoundMoveFn = 0;
+    LTRESULT LTHost_PlayAttachedSound(PlaySoundInfo* pInfo);
 
     LTRESULT LTHost_ServerPlaySound(PlaySoundInfo* pInfo)
     {
@@ -379,7 +381,129 @@ namespace
             }
         }
         if (!g_pSoundFn) { pInfo->m_hSound = 0; return LT_ERROR; }
-        return g_pSoundFn(pInfo);
+        if (!(pInfo->m_dwFlags & PLAYSOUND_ATTACHED)) return g_pSoundFn(pInfo);
+        return LTHost_PlayAttachedSound(pInfo);
+    }
+
+    // ⚠️ PLAYSOUND_ATTACHED -- "position comes from object in m_hObject", and
+    // the port did not know the flag. Two faults in one:
+    //   * the sound was played at the caller's m_vPosition, which an attached
+    //     sound need not fill in. Door.cpp:2016 does not: every door without a
+    //     SoundPos opened at the WORLD ORIGIN, out of earshot in most levels;
+    //   * it stayed where it began: a line spoken by someone walking, a lift.
+    // The original (SoundInstance::Init 0x100356f3, UpdateTimer 0x1003586c)
+    // takes the object's position at the start and again whenever the object
+    // has moved. When the object goes, the sound stops -- unless the game
+    // holds its handle; then it stays where it was until the game kills it.
+    // LT_NOSNDFOLLOW=1 = the old way (says so).
+    struct SAttachedSound
+    {
+        HLTSOUND    m_hSound;
+        SRec*       m_pObj;
+        bool        m_bGameHasHandle;
+        // LT_SNDFOLLOWTRACE only:
+        std::string m_sName, m_sObj;
+        float       m_Start[3], m_Heard[3], m_fMaxMove, m_fMaxGap;
+    };
+    std::vector<SAttachedSound> g_AttachedSounds;
+
+    bool LTHost_NoSoundFollow()
+    {
+        static const bool s_b = []() {
+            const bool b = (getenv("LT_NOSNDFOLLOW") != 0);
+            if (b) { printf("[SOUND] LT_NOSNDFOLLOW=1 -- attached and moved sounds stay where they began (old)\n"); fflush(stdout); }
+            return b; }();
+        return s_b;
+    }
+
+    float SoundDist(const float* a, const float* b)
+    {
+        const float x = a[0]-b[0], y = a[1]-b[1], z = a[2]-b[2];
+        return sqrtf(x*x + y*y + z*z);
+    }
+
+    // LT_SNDFOLLOWTRACE=1 -- [SNDFOLLOW] one line per attached sound when it
+    // ends: how far its object went, and how far the sound was ever from it.
+    void LTHost_ForgetAttachedSound(size_t i, const char* pWhy)
+    {
+        static const bool s_bTrace = (getenv("LT_SNDFOLLOWTRACE") != 0);
+        if (s_bTrace)
+        {
+            const SAttachedSound& a = g_AttachedSounds[i];
+            printf("[SNDFOLLOW]|%s|%s|moved %.0f|gap %.0f|%s\n", a.m_sName.c_str(), a.m_sObj.c_str(),
+                   a.m_fMaxMove, a.m_fMaxGap, pWhy);
+            fflush(stdout);
+        }
+        g_AttachedSounds.erase(g_AttachedSounds.begin() + i);
+    }
+
+    LTRESULT LTHost_PlayAttachedSound(PlaySoundInfo* pInfo)
+    {
+        SRec* p = CLTServerObjects::FromHandle(pInfo->m_hObject);
+        pInfo->m_hSound = 0;
+        if (!p || !g_Objects.Contains(p)) return LT_ERROR;      // CServerMgr::PlaySound: must name its object
+
+        // Our own copy: the position is ours to fill in, and we need the
+        // handle whether the game asked for one or not.
+        PlaySoundInfo si = *pInfo;
+        const bool bPlaced = (si.m_dwFlags & (PLAYSOUND_3D | PLAYSOUND_AMBIENT)) != 0;
+        const bool bHandle = (si.m_dwFlags & PLAYSOUND_GETHANDLE) != 0;
+        if (bPlaced && !LTHost_NoSoundFollow())
+            for (int k = 0; k < 3; ++k) ((float*)&si.m_vPosition)[k] = p->m_Pos[k];
+        si.m_dwFlags |= PLAYSOUND_GETHANDLE;
+
+        const LTRESULT r = g_pSoundFn(&si);
+        if (r != LT_OK) return r;
+        if (bHandle) pInfo->m_hSound = si.m_hSound;
+
+        if (bPlaced && si.m_hSound)
+        {
+            SAttachedSound a;
+            a.m_hSound = si.m_hSound;
+            a.m_pObj = p;
+            a.m_bGameHasHandle = bHandle;
+            a.m_sName = si.m_szSoundName;
+            a.m_sObj = p->m_sName.empty() ? ((p->m_pClass && p->m_pClass->m_ClassName) ? p->m_pClass->m_ClassName : "?") : p->m_sName;
+            for (int k = 0; k < 3; ++k) { a.m_Start[k] = p->m_Pos[k]; a.m_Heard[k] = ((float*)&si.m_vPosition)[k]; }
+            a.m_fMaxMove = 0.0f;
+            a.m_fMaxGap = SoundDist(a.m_Start, a.m_Heard);
+            g_AttachedSounds.push_back(a);
+        }
+        return LT_OK;
+    }
+
+    // Once a frame, after the objects have moved and BEFORE SweepDead: a
+    // record marked dead is still ours to look at, and none is freed (or its
+    // address handed to a new object) while a sound still names it.
+    void LTHost_FollowSounds(bool bWorldGoing = false)
+    {
+        const bool bOld = LTHost_NoSoundFollow();
+        for (size_t i = g_AttachedSounds.size(); i-- > 0; )
+        {
+            SAttachedSound& a = g_AttachedSounds[i];
+            if (bWorldGoing || !g_Objects.IsLive(a.m_pObj))
+            {
+                if (!a.m_bGameHasHandle && !bOld && g_pSoundKillFn) g_pSoundKillFn(a.m_hSound);
+                LTHost_ForgetAttachedSound(i, a.m_bGameHasHandle ? "object gone, the game's to stop" : "object gone, stopped");
+                continue;
+            }
+            const float* pPos = a.m_pObj->m_Pos;
+            a.m_fMaxMove = std::max(a.m_fMaxMove, SoundDist(pPos, a.m_Start));
+            if (bOld)
+            {
+                LTBOOL bDone = LTTRUE;
+                if (!g_pSoundDoneFn || g_pSoundDoneFn(a.m_hSound, &bDone) != LT_OK || bDone)
+                { LTHost_ForgetAttachedSound(i, "ended"); continue; }
+            }
+            else
+            {
+                // Refused = no longer playing.
+                if (!g_pSoundMoveFn || g_pSoundMoveFn(a.m_hSound, (LTVector*)pPos) != LT_OK)
+                { LTHost_ForgetAttachedSound(i, "ended"); continue; }
+                for (int k = 0; k < 3; ++k) a.m_Heard[k] = pPos[k];
+            }
+            a.m_fMaxGap = std::max(a.m_fMaxGap, SoundDist(pPos, a.m_Heard));
+        }
     }
 
     // ⚠️ "NOT KNOWN" IS SPELLED "DONE", not LT_ERROR -- see the header. With no
@@ -414,6 +538,7 @@ namespace
     LTRESULT LTHost_RemoveAttachment(HATTACHMENT hAttachment);
     LTRESULT LTHost_FindAttachment(HOBJECT hParent, HOBJECT hChild, HATTACHMENT* pAttachment);
     void     LTHost_ForgetFreedAttachments();
+    LTRESULT LTHost_GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& t, bool bWorldSpace);
 
     LTRESULT LTHost_ServerKillSoundLoop(HLTSOUND h)
     {
@@ -871,6 +996,28 @@ namespace
         if (!pInfo) return LT_INVALIDPARAMS;
         if (!g_bTouchColl) { memset(pInfo, 0, sizeof(*pInfo)); return LT_ERROR; }
         *pInfo = g_TouchColl;
+        return LT_OK;
+    }
+
+    // ⚠️ THE LEVEL'S SUN. A StaticSunLight hands itself over here from its
+    // initial update (ltengineobjects.cpp); the engine then tells the client
+    // its direction and colour. See LTServerHost_TakeSun.
+    HOBJECT g_hSunObj = 0;
+    bool    g_bSunPending = false;
+
+    LTRESULT LTHost_SetGlobalLightObject(HOBJECT h)
+    {
+        LTIMPL("ILTServer::SetGlobalLightObject");
+        g_hSunObj = h;
+        g_bSunPending = true;
+        return LT_OK;
+    }
+
+    LTRESULT LTHost_GetGlobalLightObject(HOBJECT* ph)
+    {
+        LTIMPL("ILTServer::GetGlobalLightObject");
+        if (!ph) return LT_INVALIDPARAMS;
+        *ph = CLTServerObjects::FromHandle(g_hSunObj) ? g_hSunObj : 0;
         return LT_OK;
     }
 
@@ -1593,6 +1740,46 @@ namespace
             return LT_ERROR;
         }
 
+        // ⚠️ WAS A STUB, AND THE GAME NEVER LOOKS AT THE RESULT: ILTCSBase::
+        // GetObjectType (iltcsbase.h:208) hands back an unset local, so "is
+        // this a world model?" was answered by whatever the stack held --
+        // wrong 9,408 times of 16,905 over the campaign. It decides what a
+        // breakable object is made of (DestructibleModel.cpp:175), what AI and
+        // bodies may stand on (AIUtils.cpp:210), what stops an explosion
+        // (Explosion.cpp:43), whether a projectile looks at the surface it hit
+        // (Projectile.cpp:545) and whether a door takes a bullet mark
+        // (SurfaceFunctions.cpp:269). The world itself is a world model, as in
+        // the original (LTHost_WorldRecord). LT_OLDOBJTYPE=1 = the stub.
+        LTRESULT GetObjectType(HOBJECT hObj, uint32* type) override
+        {
+            LTIMPL("ILTCommon::GetObjectType (server)");
+            static const bool s_bOld = []() {
+                const bool b = (getenv("LT_OLDOBJTYPE") != 0);
+                if (b) { printf("[HOST] LT_OLDOBJTYPE=1 -- the server's GetObjectType answers nothing (old)\n"); fflush(stdout); }
+                return b; }();
+            if (s_bOld) return LTStub_ILTCommon::GetObjectType(hObj, type);
+            if (!type) return LT_INVALIDPARAMS;
+            *type = OT_NORMAL;                  // written on every path
+            const SRec* p = CLTServerObjects::FromHandle(hObj);
+            if (!p) return LT_INVALIDPARAMS;
+            *type = (uint32)p->m_Type;
+            return LT_OK;
+        }
+
+        // Where an attached object is: the helicopter's gunner and searchlight,
+        // an item let go by a body, the marks already on a door.
+        // LT_NOATTACHXFORM=1 = the stub, which wrote nothing (old).
+        LTRESULT GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& t, LTBOOL bWorldSpace) override
+        {
+            LTIMPL("ILTCommon::GetAttachmentTransform (server)");
+            static const bool s_bOld = []() {
+                const bool b = (getenv("LT_NOATTACHXFORM") != 0);
+                if (b) { printf("[HOST] LT_NOATTACHXFORM=1 -- the server's GetAttachmentTransform answers nothing (old)\n"); fflush(stdout); }
+                return b; }();
+            if (s_bOld) return LTStub_ILTCommon::GetAttachmentTransform(hAttachment, t, bWorldSpace);
+            return LTHost_GetAttachmentTransform(hAttachment, t, bWorldSpace != 0);
+        }
+
         LTRESULT SetObjectFlags(HOBJECT hObj, const ObjFlagType flagType, uint32 dwFlags) override
         {
             LTIMPL("ILTCommon::SetObjectFlags");
@@ -1841,6 +2028,9 @@ namespace
 
     unsigned g_nServerKeys = 0;
 
+    // ...and the same keys for the CLIENT's copies (LTServerHost_TakeClientKeys).
+    std::vector<LTServerClientKey> g_ClientKeys;
+
     static void SendKeysFor(SRec* p, const void* pId, int nAnim, float fStart, bool bLoop,
                             const CLTABCModel* pModel)
     {
@@ -1927,6 +2117,13 @@ namespace
                 ArgList args;
                 args.argv = parse.m_Args;
                 args.argc = parse.m_nArgs;
+                if (g_ClientKeys.size() < 512)
+                {
+                    LTServerClientKey ck;
+                    ck.m_hServer = (void*)p;
+                    ck.m_Args.assign(parse.m_Args, parse.m_Args + parse.m_nArgs);
+                    g_ClientKeys.push_back(ck);
+                }
                 p->m_pGame->EngineMessageFn(MID_MODELSTRINGKEY, &args, 0.0f);
                 ++g_nServerKeys;
                 if (p->m_bDead || !p->m_pGame) return;
@@ -2485,6 +2682,32 @@ namespace
         { LTIMPL("ILTTransform::GetPos (server)"); pos = t.m_Pos; return LT_OK; }
         LTRESULT GetRot(LTransform& t, LTRotation& rot) override
         { LTIMPL("ILTTransform::GetRot (server)"); rot = t.m_Rot; return LT_OK; }
+
+        // diff = inverse(t2) * t1, so that t2 followed by diff is t1 (the
+        // original's 0x004898c0). CServerMark::Setup turns a bullet hole's
+        // place in the world into its place on the door. The product is
+        // FreeAttachTransform's, turned round.
+        LTRESULT Difference(LTransform& diff, LTransform& t1, LTransform& t2) override
+        {
+            LTIMPL("ILTTransform::Difference (server)");
+            float q[4], R[16];
+            LTQ(t2.m_Rot, q);
+            const float z3[3] = { 0.0f, 0.0f, 0.0f };
+            LT3D::FromQuatPos(q, z3, R);
+            const float d[3] = { t1.m_Pos.x - t2.m_Pos.x, t1.m_Pos.y - t2.m_Pos.y, t1.m_Pos.z - t2.m_Pos.z };
+            float a[4], o[4];
+            LTQ(t1.m_Rot, a);
+            const float c[4] = { -q[0], -q[1], -q[2], q[3] };
+            o[3] = c[3]*a[3] - c[0]*a[0] - c[1]*a[1] - c[2]*a[2];
+            o[0] = c[3]*a[0] + c[0]*a[3] + c[1]*a[2] - c[2]*a[1];
+            o[1] = c[3]*a[1] - c[0]*a[2] + c[1]*a[3] + c[2]*a[0];
+            o[2] = c[3]*a[2] + c[0]*a[1] - c[1]*a[0] + c[2]*a[3];
+            diff.m_Pos.Init(R[0]*d[0] + R[4]*d[1] + R[8]*d[2],
+                            R[1]*d[0] + R[5]*d[1] + R[9]*d[2],
+                            R[2]*d[0] + R[6]*d[1] + R[10]*d[2]);
+            LTR(diff.m_Rot, o);
+            return LT_OK;
+        }
     };
     LTHostServerTransform g_ServerTransform;
 
@@ -4671,6 +4894,34 @@ namespace
     // gets a frame rather than zero.
     float g_fServerFrameTime = 1.0f / 60.0f;
 
+    // ⚠️ THE GAME'S PAUSE. The menus, the pause key and the message boxes send
+    // MID_GAME_PAUSE, and CGameServerShell::PauseGame answers by setting
+    // SS_PAUSED here. Both calls were stubs, so nothing ever stopped: guards
+    // walked and shot behind the open menu. As lithtech.exe has it (nolfsrc
+    // smgr.cpp, si_SetServerFlags): SS_PAUSED is the only flag the game can
+    // set, and what it does is in LTServerHost_Update.
+    // LT_NOPAUSE=1 = the server ignores it (old, says so).
+    uint32 g_nServerFlags = 0;
+
+    uint32 LTHost_GetServerFlags()
+    {
+        LTIMPL("ILTServer::GetServerFlags");
+        return g_nServerFlags;
+    }
+
+    uint32 LTHost_SetServerFlags(uint32 flags)
+    {
+        LTIMPL("ILTServer::SetServerFlags");
+        const uint32 nOld = g_nServerFlags;
+        g_nServerFlags = flags & SS_PAUSED;
+        if (g_nServerFlags != nOld)
+        {
+            printf("[SERVER] t=%.3f  %s\n", g_fServerTime, (g_nServerFlags & SS_PAUSED) ? "PAUSED" : "running again");
+            fflush(stdout);
+        }
+        return g_nServerFlags;
+    }
+
     void LTHost_SetNextUpdate(HOBJECT h, LTFLOAT fNext)
     {
         SRec* p = CLTServerObjects::FromHandle(h);
@@ -4843,6 +5094,35 @@ namespace
             vMin.Init(wi.m_ExtentsMin[0], wi.m_ExtentsMin[1], wi.m_ExtentsMin[2]);
             vMax.Init(wi.m_ExtentsMax[0], wi.m_ExtentsMax[1], wi.m_ExtentsMax[2]);
             return LT_OK;
+        }
+
+        // ⚠️ WHOSE POLYGON IS THIS? The client reports the polygon the player
+        // stands on with every move, and the server breaks the Breakable it
+        // belongs to (PlayerObj.cpp:4269) -- the way a plank gives way under
+        // someone standing still on it. A stub answered LT_ERROR, so only
+        // those that happened to get a touch message broke; the rest of the
+        // campaign's TouchActivate breakables carried her forever.
+        // The original (nolfsrc servermessage.cpp:637) goes from the polygon
+        // to its world model to the object made from it. The main world has a
+        // record of its own here, as for a ray (LTHost_WorldRecord).
+        // LT_NOHPOLYOBJECT=1 = the stub (says so).
+        LTRESULT GetHPolyObject(const HPOLY hPoly, HOBJECT& hObject) override
+        {
+            LTIMPL("ILTServer::GetHPolyObject");
+            static const bool s_bOld = []() {
+                const bool b = (getenv("LT_NOHPOLYOBJECT") != 0);
+                if (b) { printf("[HOST] LT_NOHPOLYOBJECT=1 -- the server does not say whose polygon it is (old)\n"); fflush(stdout); }
+                return b; }();
+            if (s_bOld) return LTStub_ILTServer::GetHPolyObject(hPoly, hObject);
+            hObject = LTNULL;                   // written on every path
+            unsigned int nModel = 0, nPoly = 0;
+            CLTWorldScene* pScene = LTGetWorldScene();
+            if (hPoly == INVALID_HPOLY || !pScene || !LTWorldPolyDecode((unsigned int)hPoly, &nModel, &nPoly)) return LT_NOTFOUND;
+            const std::vector<LTWorldModelHeader>& mdl = pScene->GetWorld().GetModels();
+            if (nModel >= mdl.size()) return LT_NOTFOUND;
+            hObject = (HOBJECT)LTServerBrush_ObjectOf(nModel);
+            if (!hObject && !LTServerBrush_IsObjectModel(mdl[nModel].m_sName)) hObject = (HOBJECT)LTHost_WorldRecord();
+            return hObject ? LT_OK : LT_NOTFOUND;
         }
 
         LTRESULT GetPolyTextureFlags(HPOLY hPoly, uint32* pFlags) override
@@ -5477,6 +5757,9 @@ namespace
             KillSound        = LTHost_ServerKillSound;
             KillSoundLoop    = LTHost_ServerKillSoundLoop;
 
+            GetServerFlags   = LTHost_GetServerFlags;
+            SetServerFlags   = LTHost_SetServerFlags;
+
             SetGameConVar    = LTHost_SetGameConVar;
             GetGameConVar    = LTHost_GetGameConVar;
             RunGameConString = LTHost_RunGameConString;
@@ -5492,6 +5775,8 @@ namespace
             GetPropRotationEuler = LTHost_GetPropRotationEuler;
 
             HandleToObject      = LTHost_HandleToObject;
+            SetGlobalLightObject = LTHost_SetGlobalLightObject;
+            GetGlobalLightObject = LTHost_GetGlobalLightObject;
             GetLastCollision    = LTHost_GetLastCollision;
             CreateInterObjectLink = LTHost_CreateInterObjectLink;
             BreakInterObjectLink  = LTHost_BreakInterObjectLink;
@@ -6228,6 +6513,41 @@ namespace
         return true;
     }
 
+    // The original's rule (SharedCommonLT::GetAttachmentTransform): the socket's
+    // place when there is one, the parent object's otherwise, times the offset.
+    // Written on every path -- the game reads it whatever comes back.
+    LTRESULT LTHost_GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& t, bool bWorldSpace)
+    {
+        t.m_Pos.Init(0.0f, 0.0f, 0.0f);
+        t.m_Rot.Init();
+        const Attach* a = 0;
+        for (size_t i = 0; i < g_Attach.size() && !a; ++i)
+            if ((HATTACHMENT)g_Attach[i] == hAttachment) a = g_Attach[i];
+        if (!a || !a->pParent || !a->pChild) return LT_INVALIDPARAMS;
+        float p[3], q[4];
+        if (a->sSocket.empty() || !PlaceAttached(a->pChild, p, q)) FreeAttachTransform(a, p, q);
+        t.m_Pos.Init(p[0], p[1], p[2]);
+        t.m_Rot.Init(q[0], q[1], q[2], q[3]);
+        if (!bWorldSpace)
+        {
+            const SRec* P = a->pParent;
+            LTransform world = t, parent;
+            parent.m_Pos.Init(P->m_Pos[0], P->m_Pos[1], P->m_Pos[2]);
+            parent.m_Rot.Init(P->m_Rot[0], P->m_Rot[1], P->m_Rot[2], P->m_Rot[3]);
+            return g_ServerTransform.Difference(t, world, parent);
+        }
+        return LT_OK;
+    }
+
+    // What the sun on a model needs of its record.
+    void LTHost_SunOf(const CLTServerObjects::Record* p, LTDynamicModel& out)
+    {
+        out.m_pSun4       = p->m_Sun;
+        out.m_bSunFollows = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
+        out.m_fRadius     = sqrtf(p->m_Dims[0]*p->m_Dims[0] + p->m_Dims[1]*p->m_Dims[1]
+                                  + p->m_Dims[2]*p->m_Dims[2]) + 0.1f;
+    }
+
     class LTServerDynamicObjects : public ILTWorldDynamicObjects
     {
     public:
@@ -6385,6 +6705,7 @@ namespace
             // object it draws; here it is made on first draw. Only while a hook
             // is installed (LT_NOMODELHOOK=1: never).
             out.m_nObjFlags = p->m_Flags;
+            LTHost_SunOf(p, out);
             out.m_hHookObj  = LTWorld_ModelHookInstalled() ? LTReplicate_Ensure((void*)p) : 0;
 
             // ⚠️ THE GAME'S NODE CONTROL lives on the CLIENT mirror of this
@@ -6639,12 +6960,20 @@ namespace
             // Trackers point at the records about to be freed.
             LTHost_ResetTrackers();
 
+            LTHost_FollowSounds(true);
             const unsigned int nGone = g_Objects.ClearObjects();
             LTHost_ForgetFreedAttachments();
             printf("[SERVER] world change: destroyed %u object(s) from the "
                    "previous level\n", nGone);
         }
         g_bWorldEverLoaded = true;
+
+        // The last level's sun is gone; the new level's says so itself when it
+        // is made. (lithtech.exe has no such reset: a level WITHOUT a sun kept
+        // the last one's colour, so it depended on where you came from.)
+        g_hSunObj = 0;
+        g_bSunPending = false;
+        { const float kNone[3] = { 0.0f, 0.0f, 0.0f }; LTWorldSetSunColor(kNone); }
 
         // ⚠️ THE SAME SCENE THE CLIENT DRAWS. The server needs the world's
         // objects and the client needs its geometry; loading it twice would be
@@ -7221,6 +7550,17 @@ void LTServerHost_TouchPass()
     }
 }
 
+bool LTServerHost_IsPaused()
+{
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOPAUSE") != 0);
+        if (b) { printf("[SERVER] LT_NOPAUSE=1 -- the level goes on behind the menu (old)\n"); fflush(stdout); }
+        return b; }();
+    return !s_bOff && (g_nServerFlags & SS_PAUSED) != 0;
+}
+
+void LTServerHost_NewSession() { g_nServerFlags = 0; }
+
 void LTServerHost_Update(float fElapsed)
 {
     if (!g_pShell) return;
@@ -7239,6 +7579,27 @@ void LTServerHost_Update(float fElapsed)
     //      that opens a door that fires another trigger completes inside this
     //      one call -- the queue is drained until empty, not once.
     g_nMsgIn = LTMessage_PumpServer();
+
+    // ⚠️ PAUSED: MESSAGES STILL ARRIVE, AND NOTHING ELSE HAPPENS. The original
+    // (nolfsrc smgr.cpp, CServerMgr::Update) reads its packets first and only
+    // then looks at SS_PAUSED; the clock, the objects and the game's own
+    // Update wait. Arriving messages are what saves, loads and unpauses from
+    // the menu, and a load changes the objects, so what follows FROM the
+    // objects is still kept in step with them. LTServerBrush_Update is not
+    // optional: its list of brushes that moved "this frame" would otherwise
+    // stay as it was, and a lift would go on carrying the player.
+    if (LTServerHost_IsPaused())
+    {
+        g_nLastUpdated = 0;
+        LTHost_UpdateFreeAttachments();
+        LTServerBrush_Update();
+        g_nMsgIn += LTMessage_PumpServer();
+        LTHost_FollowSounds();
+        g_Objects.SweepDead();
+        LTHost_ForgetFreedAttachments();
+        g_nLastStep = LTStub_Count() - n0;
+        return;
+    }
 
     g_fServerFrameTime = (fElapsed > 0.0f) ? fElapsed : (1.0f / 60.0f);
     g_fServerTime += fElapsed;
@@ -7520,6 +7881,7 @@ void LTServerHost_Update(float fElapsed)
     // to the end of the frame it was removed in, which is what the game
     // assumes -- it removes an object and keeps using its own pointer for the
     // rest of the call.
+    LTHost_FollowSounds();
     g_Objects.SweepDead();
     LTHost_ForgetFreedAttachments();
 
@@ -7589,6 +7951,42 @@ void LTServerHost_Update(float fElapsed)
 
     g_nLastStep = LTStub_Count() - n0;
 }
+
+bool LTServerHost_TakeSun(float* pDir3, float* pRGB255, float* pfBright)
+{
+    if (!g_bSunPending || !g_hPlayer) return false;
+    g_bSunPending = false;
+    const SRec* p = CLTServerObjects::FromHandle(g_hSunObj);
+    if (!p) { g_hSunObj = 0; return false; }
+
+    float M[16];
+    LT3D::FromQuatPos(p->m_Rot, p->m_Pos, M);
+    pDir3[0] = M[2]; pDir3[1] = M[6]; pDir3[2] = M[10];       // forward
+
+    // ⚠️ THE COLOUR FROM THE LEVEL, not from the game object. lithtech.exe
+    // reads the object's m_InnerColor, and that is the level's value there
+    // always: the class is CF_ALWAYSLOAD, made from the level even when a save
+    // is loaded. The port makes such objects from the save instead, where the
+    // class sets plain white (its MID_PRECREATE).
+    pRGB255[0] = pRGB255[1] = pRGB255[2] = 0.0f;
+    *pfBright = 1.0f;
+    const std::vector<LTWorldObject>& obj = LTGetWorldScene()->GetWorld().GetObjects();
+    const LTWorldObject* pObj = 0;
+    if (p->m_nWorldIndex >= 0 && (size_t)p->m_nWorldIndex < obj.size()) pObj = &obj[p->m_nWorldIndex];
+    for (size_t i = 0; !pObj && i < obj.size(); ++i)
+        if (obj[i].m_sType == "StaticSunLight" && obj[i].GetName() && p->m_sName == obj[i].GetName()) pObj = &obj[i];
+    if (pObj)
+    {
+        if (const LTWorldProperty* pC = pObj->Find("InnerColor"))
+            for (int k = 0; k < 3; ++k) pRGB255[k] = pC->m_Vec[k];
+        if (const LTWorldProperty* pB = pObj->Find("BrightScale")) *pfBright = pB->m_fReal;
+    }
+    printf("[SERVER] the sun: %s, shining (%.2f %.2f %.2f), colour %.0f %.0f %.0f, bright scale %.2f\n",
+           p->m_sName.c_str(), pDir3[0], pDir3[1], pDir3[2], pRGB255[0], pRGB255[1], pRGB255[2], *pfBright);
+    fflush(stdout);
+    return true;
+}
+
 
 bool LTServerHost_TakeWorldStarted()
 {
@@ -7920,12 +8318,14 @@ void LTServerHost_SetSoundPlayer(LTServerSoundFn fn) { g_pSoundFn = fn; }
 void LTServerHost_SetSoundQueries(LTServerSoundDoneFn fnDone,
                                   LTServerSoundDurFn fnDur,
                                   LTServerSoundKillFn fnKill,
-                                  LTServerSoundKillFn fnKillLoop)
+                                  LTServerSoundKillFn fnKillLoop,
+                                  LTServerSoundMoveFn fnMove)
 {
     g_pSoundDoneFn     = fnDone;
     g_pSoundDurFn      = fnDur;
     g_pSoundKillFn     = fnKill;
     g_pSoundKillLoopFn = fnKillLoop;
+    g_pSoundMoveFn     = fnMove;
 }
 
 
@@ -8071,6 +8471,28 @@ int LTServerHost_WorldObjectLive(unsigned int nWorldIndex)
 bool LTServerHost_WorldObjectPose(unsigned int nWorldIndex, float* pPos3, float* pQuat4)
 {
     return g_Objects.WorldPose(nWorldIndex, pPos3, pQuat4);
+}
+
+// See LTWorldScene_SetLiveLookQuery: what the light on world-file object i
+// depends on -- the same as a game-spawned model is told above.
+//
+// ⚠️ THE MODEL HOOK needs a CLIENT MIRROR of the object, and a level has hundreds
+// of props. All three of the game's hooks look at three user flags and leave any
+// other model as it is, so only an object with one of those gets a mirror: a
+// zipcord hook or an intel item, which glow. (ClientServerShared.h:
+// NIGHT_INFRARED 1<<1, MODELADD 1<<6, GLOW 1<<7.)
+bool LTServerHost_WorldObjectLook(unsigned int nWorldIndex, LTDynamicModel& io)
+{
+    const CLTServerObjects::Record* p = g_Objects.WorldRecord(nWorldIndex);
+    if (!p || p->m_bDead) return false;
+    for (int k = 0; k < 3; ++k) io.m_Colour[k] = p->m_Color[k] / 255.0f;
+    io.m_bNoLight  = (p->m_Flags & FLAG_NOLIGHT) != 0;
+    io.m_nObjFlags = p->m_Flags;
+    LTHost_SunOf(p, io);
+    const unsigned int kHookFlags = (1u << 1) | (1u << 6) | (1u << 7);
+    io.m_hHookObj = ((p->m_UserFlags & kHookFlags) && LTWorld_ModelHookInstalled())
+                  ? LTReplicate_Ensure((void*)p) : 0;
+    return true;
 }
 
 // See LTWorldScene_SetLiveAnimQuery: what world-file object i is playing (5cg),
@@ -8260,4 +8682,11 @@ bool LTServerHost_GameConVarFloat(const char* pName, float* pValue)
     if (!v) return false;
     if (pValue) *pValue = v->m_bHasFloat ? v->m_fValue : (float)atof(v->m_sValue.c_str());
     return true;
+}
+
+// See ltserverhost.h.
+void LTServerHost_TakeClientKeys(std::vector<LTServerClientKey>& out)
+{
+    out.clear();
+    out.swap(g_ClientKeys);
 }

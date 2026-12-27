@@ -365,6 +365,11 @@ void CLTWorld::ParseBody(const unsigned char* p, LTWorldModelHeader& m)
             fx.m_sName  = r.Str();
             fx.m_sValue = r.Str();
             sf.m_Effects.push_back(fx);
+
+            // lithtech.exe's "Pan" InitEffect (0x0042ef50): the name in any
+            // case, then up to two numbers. A missing one is 0 ("Pan 20").
+            if (strcasecmp(fx.m_sName.c_str(), "pan") == 0)
+                sscanf(fx.m_sValue.c_str(), "%f %f", &sf.m_fPan[0], &sf.m_fPan[1]);
         }
         sf.m_nTrailing = r.U16();
         if (r.Bad()) { m.m_Planes.clear(); m.m_Surfaces.clear(); return; }

@@ -248,6 +248,22 @@ void LTWindow_Present(const unsigned char*, int, int)
     if (!s_bSaid) { s_bSaid = true; fprintf(stderr, "[LTWINDOW] the software present does not exist on iOS\n"); }
 }
 
+// ⚠️ EVERYTHING WAITING, NOT ONLY THE KEYS as on the Mac: what the app posted is
+// one queue, and a "let go of everything" in it must not overtake the press
+// before it. LTInput_Clear, called next, drops the keys and commands and leaves
+// the clicks to the menus. PumpEvents' one-frame rule does not apply: a tap that
+// is already over never happened.
+void LTWindow_PumpKeys()
+{
+    if (!g_bOpen) return;
+    std::deque<Post> now;
+    {
+        std::lock_guard<std::mutex> l(g_PostLock);
+        now.swap(g_Posts);
+    }
+    for (size_t i = 0; i < now.size(); ++i) Deliver(now[i]);
+}
+
 void LTWindow_PumpEvents()
 {
     if (!g_bOpen) return;
@@ -313,6 +329,7 @@ void LTWindow_SetCinematic(bool b) { g_bCinematic = b; }
 bool LTWindow_GetCinematic() { return g_bCinematic.load(); }
 void LTWindow_SetMouseLook(bool b) { g_bLook = b; ReportView(); }   // the host, every frame
 bool LTWindow_GetMouseLook() { return g_bLook.load(); }
+void LTWindow_SetOwnPointer(bool) {}     // iOS has no arrow to hide
 
 float LTWindow_ScreenAspect()
 {

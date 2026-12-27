@@ -25,6 +25,8 @@ enum GameRunner {
             "NOLF_SERVER": Paths.gameModule.path,
             "LT_WINDOW": "1", "LT_REALTIME": "1", "LT_METAL": "1",
             "LT_LINES": String(GameSettings.current.interfaceLines),
+            // The engine keeps the interface at 600 lines unless told otherwise.
+            "LT_HUDLINES": String(GameSettings.current.interfaceLines),
             "LT_MAXFPS": String(GameSettings.current.highFrameRate ? UIScreen.main.maximumFramesPerSecond : 60),
         ]
         // What a test run or a scheme sets wins (SIMCTL_CHILD_LT_...=).

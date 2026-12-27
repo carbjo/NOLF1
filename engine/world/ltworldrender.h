@@ -108,6 +108,14 @@ bool LTSpritesEnabled();
 void   LTWorldSetSpriteClock(double fSeconds);
 double LTWorldSpriteClock();
 
+// ⚠️ THE "Pan" SURFACE EFFECT: how far the texture has moved by
+// LTWorldSpriteClock(), as an offset to add to the surface's u and v (in
+// texels, before U's sign), wrapped to the texture's nW x nH.
+// LT_NOSURFPAN=1 = every surface still (old; says so).
+struct LTWorldSurface;
+bool   LTSurfacePans(const LTWorldSurface& sf);
+void   LTSurfacePan(const LTWorldSurface& sf, int nW, int nH, float* pU, float* pV);
+
 // Do sprites animate? LT_NOSPRANIM=1 = every sprite on its frame 0 (old):
 // particles, sprite objects, `.spr` surfaces, PolyGrids. Says so.
 bool   LTSpriteAnimEnabled();
@@ -141,14 +149,43 @@ bool LTDynLightsEnabled();
 // The lightmaps' factor (HANDOVER 5fc): 2 under `Saturate`, as d3d.ren draws them.
 float LTLightMapScale();
 
-// ⚠️ THE WORLD'S ENVIRONMENT MAPS (HANDOVER 5el): drawn when the game's
-// "Environment Map" option is on -- console EnvMapWorld (d3d.ren's default 1),
-// pushed in by the host each frame with DetailTextureScale, which the original
+// ⚠️ THE WORLD'S ENVIRONMENT MAPS (HANDOVER 5el): the original draws them when
+// the game's "Environment map" option is on -- console EnvMapWorld; the host
+// keeps them on whatever it says (DEVIATIONS E-023) and pushes that in each
+// frame with DetailTextureScale, which the original
 // multiplies the env coordinates by (autoexec 1.0, d3d.ren default 0.2).
 // LT_NOENVMAP=1 = never, as before 5el (says so). Both renderers ask this.
 void  LTWorldSetEnvMaps(bool bOn, float fScale);
 bool  LTEnvMapsEnabled();
 float LTEnvMapScale();
+// LT3DTarget::m_nEnvOp: 1 added signed, 2 multiplied -- DetailTextureAdd decides,
+// as for the detail textures. LT_OLDENVBLEND=1 = 0, the port's old rule.
+int   LTEnvMapOp();
+
+// ⚠️ THE WORLD'S DETAIL TEXTURES (LT3DTexture::m_pDetail): drawn when the
+// game's "Detail Textures" option is on -- console DetailTextures (d3d.ren's
+// default 1) -- added signed when DetailTextureAdd is set (default 1), else
+// multiplied, their coordinates scaled by DetailTextureScale (autoexec 1.0,
+// d3d.ren default 0.2). Pushed in by the host each frame, so the menu's switch
+// takes effect at once. LTDetailMode is LT3DTarget::m_nDetail: 0 off, 1 added,
+// 2 multiplied. LT_NODETAILTEX=1 = never, as before (says so).
+void  LTWorldSetDetailTextures(bool bOn, bool bAdd, float fScale);
+int   LTDetailMode();
+float LTDetailScale();
+
+// ⚠️ THE SUN ON MODELS: ILTClient::Set/GetGlobalLightDir and -Color, which a
+// level's StaticSunLight reaches through ILTServer::SetGlobalLightObject. The
+// direction the light TRAVELS, unit, and its colour 0..255; black = no sun. As
+// d3d.ren keeps them: a direction too short to normalise becomes (1,0,0), and
+// before anyone sets one it is (0,-2,-1) normalised. ModelApplySun and
+// ModelSunVariance are d3d.ren's console variables (defaults 1 and 0.05),
+// pushed in by the host each frame. LT_NOSUNLIGHT=1 = no sun on models, as
+// before (says so).
+void  LTWorldSetSunDir(const float* pDir3);
+void  LTWorldSetSunColor(const float* pRGB255);
+void  LTWorldGetSun(float* pDir3, float* pRGB255);
+void  LTWorldSetSunRule(bool bApply, float fVariance);
+bool  LTSunlightEnabled();
 
 // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option -- console
 // EnvMapEnable (d3d.ren default 0; the user's config 1) -- and the level's
@@ -391,6 +428,16 @@ struct LTDynamicModel
     // with no client handle). See LTWorld_SetModelHook.
     void*        m_hHookObj = 0;
     unsigned int m_nObjFlags = 0;
+
+    // ⚠️ THE SUN: how much of this object sees the sky towards it, kept ON THE
+    // OBJECT for as long as it lives -- where it was worked out (x, y, z), then
+    // the amount, -1 until the first draw. Null = no sun on this model. The
+    // original works it out once, and again only for a FLAG2_DYNAMICDIRLIGHT
+    // object that has moved (the view weapon, the vehicles); m_fRadius is the
+    // object's, |dims| + 0.1. See CLTWorldScene::SunAmount.
+    float*       m_pSun4 = 0;
+    bool         m_bSunFollows = false;
+    float        m_fRadius = 0.0f;
 };
 
 // ⚠️ ILTClient::SetModelHook (5fm) -- the game's per-model render callback
@@ -578,6 +625,19 @@ public:
     // model that must be drawn that way; then every pass handles it with
     // LTWorldModelAlpha below. Default: none (walk mode has no server).
     virtual bool GetModelAlpha(const std::string& /*sName*/, float* /*pAlpha*/) const { return false; }
+
+    // ⚠️ ITS OBJECT'S COLOUR (SetObjectColor), 0..1 each. The original
+    // multiplies every vertex colour of a world model by it
+    // (r_SetupWMColorScale, nolfsrc world.md 2.4) -- the game's Controllers
+    // light signs, signal lamps and shooting-range targets with nothing else,
+    // and the client fades the sun and moon flares by it. True only when it is
+    // not white; then *pRGB3 is it. Default: white (walk mode has no server).
+    virtual bool GetModelColor(const std::string& /*sName*/, float* /*pRGB3*/) const { return false; }
+
+    // ⚠️ DOES ITS OBJECT ASK NOT TO BE FOGGED (FLAG_FOGDISABLE)? Moons, their
+    // flares and some clouds do: M07S02's sky fog is solid from the first unit,
+    // and with the flag unread neither was ever seen. Read by the sky pass.
+    virtual bool IsModelUnfogged(const std::string& /*sName*/) const { return false; }
 };
 
 // ⚠️ WHERE TRIANGLES GO. The software rasteriser is not the only possible
@@ -598,10 +658,11 @@ public:
     // The polygon the following triangles belong to (its index in the
     // model) -- the static recorder keeps it for visibility (5ea).
     virtual void BeginPoly(size_t /*q*/) {}
-    // ⚠️ AN ENVIRONMENT-MAPPED POLYGON (5el) -- its coordinates follow the
-    // eye, so the static recorder takes it OUT (returns true and keeps q)
-    // and the frame draws it; every other sink returns false and gets it.
-    virtual bool DeferEnvPoly(size_t /*q*/) { return false; }
+    // ⚠️ A POLYGON WHOSE COORDINATES CHANGE EVERY FRAME -- environment-mapped
+    // (they follow the eye, 5el) or panning (LTSurfacePan) -- so the static
+    // recorder takes it OUT (returns true and keeps q) and the frame draws
+    // it; every other sink returns false and gets it.
+    virtual bool DeferPoly(size_t /*q*/) { return false; }
 };
 
 // ⚠️ LINEAR DEPTH FOG, as the level asks for it (HANDOVER 5bo). Filled by
@@ -718,6 +779,22 @@ public:
                                     const ILTWorldModelXform* pXform = 0);
 
     const CLTWorld&     GetWorld() const { return m_World; }
+
+    // The sky box (SkyDef: its corners, and the box the eye moves in); false
+    // when the level sets none.
+    bool                GetSkyDef(float* pMin3, float* pMax3, float* pViewMin3, float* pViewMax3) const;
+
+    // ⚠️ THE SUN TEST (d3d.ren 0x1001be00): does a line from here, twice the
+    // world's size along pRay3, first meet a SKY surface of the main world? Only
+    // solid polygons met from their front count, so a point outside the level
+    // or a line that leaves it through nothing sees no sky.
+    bool                SeesSky(const float* pFrom3, const float* pRay3) const;
+    // How much of an object is in the sun, 0..1 (d3d.ren 0x1001bae4): its two
+    // edges across the light, and where they disagree the boundary between
+    // them, halved down to fVariance. fVariance 0 = one test at the centre.
+    float               SunAmount(const float* pPos3, const float* pRight3, float fRadius,
+                                  const float* pSunDir3, float fVariance) const;
+
     // The light animations' run-time state is the one thing the game writes
     // here (ILTLightAnim, ltworldscene.cpp -- HANDOVER 5fe).
     std::vector<LTWorldLightAnim>& GetLightAnims() { return m_World.GetLightAnims(); }
@@ -731,8 +808,12 @@ public:
     // ⚠️ THE CONSOLE'S `ModelAdd`, 0..255 per channel -- the constant every
     // model's light gets on top of the world's. The shipped autoexec.cfg says
     // "50 50 50", which is the default here; the host sets it from the console
-    // so a user's own value wins. See BuildModelLights.
+    // so a user's own value wins. See ComputeModelLighting.
     static void         SetModelAdd(const float* pRGB255);
+
+    // The level's light grid at a place, 0..255 -- what the original lights a
+    // model there with before any other light. Black when no level is loaded.
+    void                SampleLightGrid(const float* pPos3, float* pRGB3) const;
 
     // ⚠️ THE CONSOLE'S `LightSaturate` and `Saturate` (5ey) -- the dynamic
     // lights' scale S and the MODULATE2X their lightmap is drawn with (d3d.ren
@@ -1027,7 +1108,9 @@ private:
     // ModelObjectAlpha's callers. The texel's alpha joins exactly as for an
     // ordinary sprite (GetSpriteTexture): a varying channel multiplies, a
     // constant one folds into the constant.
-    const LT3DTexture*  GetObjectAlphaTexture(const std::string& sName, float fAlpha);
+    // bAdd: the same, drawn as light added to what is there (ONE/ONE), with
+    // fAlpha as its strength and the texel's alpha unread.
+    const LT3DTexture*  GetObjectAlphaTexture(const std::string& sName, float fAlpha, bool bAdd = false);
 
     // The object alpha a world model is drawn with, from the server's xform
     // (ILTWorldModelXform::GetModelAlpha); false = drawn as before.
@@ -1115,6 +1198,31 @@ private:
     const std::vector<int>* BuildBackToFrontOrder(const LTWorldModelHeader& m,
                                                   const float* pEye3);
 
+    // ⚠️ THE OBJECT COLOUR (ILTWorldModelXform::GetModelColor) of the model
+    // DrawModel is about to draw, multiplied into every vertex colour. Set
+    // before a model's draws and put back to white after them. bTinted says
+    // whether the model has one at all: the GPU's static world cannot hold it.
+    // LT_NOBRUSHCOLOR=1 = world objects drawn white whatever their colour, and
+    // additive ones blended by alpha (old; the sky keeps its own switch).
+    struct ModelTint
+    {
+        ModelTint(CLTWorldScene& s, const LTWorldModelHeader& M, const ILTWorldModelXform* pXform);
+        ~ModelTint() { m_S.m_bTint = false; }
+        CLTWorldScene& m_S;
+    };
+    static bool         ModelTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform,
+                                    float* pRGB3);
+    // The same, but false under LT_NOBRUSHCOLOR=1 -- what the world passes ask.
+    static bool         BrushTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform,
+                                    float* pRGB3);
+    // ⚠️ DRAWN AS ADDED LIGHT (ONE/ONE, unfogged, whole, in the translucent
+    // pass): the FIRST polygon's surface is translucent and additive, 0x8 and
+    // 0x80000 (r_DrawTranslucentWorldModel). 41 lamps and signs of the
+    // training levels, M11S01's neon signs and force fields.
+    static bool         ModelAdditive(const LTWorldModelHeader& M);
+    bool                m_bTint = false;
+    float               m_fTint[3] = { 1.0f, 1.0f, 1.0f };
+
     // Does this model carry any SURF_TRANSPARENT surface at all? Almost none
     // do, and pass 4 skips the whole model when the answer is no.
     bool                HasBlendedSurface(const LTWorldModelHeader& m) const;
@@ -1135,7 +1243,7 @@ private:
     const MetalSceneTarget* m_pMetalScene = 0;  // set only inside RenderMetalScene
     void                ComputeFloorDrops();
 
-    // ---- the level's MODEL LIGHTS -- see BuildModelLights ------------- //
+    // ---- the FITTED rule's lights (LT_FITTEDMODELLIGHT) -- see BuildModelLights //
     struct ModelLight
     {
         float   m_Pos[3];
@@ -1160,11 +1268,56 @@ private:
     };
     bool                PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                                        DynamicDraw& out);
+    bool                LightModel(const LTDynamicModel& d, const CLTABCModel& model, const float* pWorld16,
+                                   const float* pHookCol3, const float* pHookAdd3,
+                                   LTModelDraw::LTModelLighting& out) const;
+
+    // ---- the light on one of the level's own props, for EITHER backend -- //
+    // Asked before the model is fetched (the hook can take its texture off),
+    // lit once its matrix is known. LightProp: null = the old fixed light.
+    struct PropLook
+    {
+        bool                            m_bLit, m_bTexture;
+        LTDynamicModel                  m_D;
+        float                           m_Col[3], m_Add[3];
+        LTModelDraw::LTModelLighting    m_Light;
+    };
+    void                AskPropLook(size_t i, const std::string& sModel, int nBlendOp, const float* pPos3,
+                                    const float* pScale3, PropLook& out) const;
+    const LTModelDraw::LTModelLighting* LightProp(PropLook& io, const CLTABCModel& model,
+                                                  const float* pWorld16) const;
+
+    // ⚠️ THE LEVEL'S LIGHT GRID (d3d.ren's MainWorld+0xfc) and the lights that
+    // are not in it -- see BuildLightGrid.
+    struct StaticLight
+    {
+        float       m_Pos[3], m_Color[3], m_Outer[3];   // 0..255
+        float       m_fRadius;
+        float       m_Dir[3], m_fCone;                  // cos(FOV/2); -1 = no cone
+        std::string m_sName;
+    };
+    void                BuildLightGrid();
+    std::vector<unsigned char>              m_Grid;         // r g b per cell
+    int                                     m_GridDim[3];
+    float                                   m_GridMin[3], m_fGridCell;
+    std::vector<StaticLight>                m_StaticLights;
 
     void                BuildModelLights();
-    void                ComputeModelLighting(const float* pPos3,
+    // fVisRadius: how far beyond its origin the model reaches for lights.
+    void                ComputeModelLighting(const float* pPos3, float fVisRadius,
                                              LTModelDraw::LTModelLighting& out,
                                              bool bTrace) const;
+    void                FittedModelLighting(const float* pPos3,
+                                            LTModelDraw::LTModelLighting& out,
+                                            bool bTrace, float* pDynAmbient3) const;
+    void                AddSun(const LTDynamicModel& d, const float* pWorld16,
+                               const float* pDynAmbient3, bool bTrace,
+                               LTModelDraw::LTModelLighting& io) const;
+    // The main world's solid polygons, for SeesSky: built at load.
+    struct SunPoly { float m_N[3], m_fDist, m_C[3], m_fR2; unsigned m_nFirst, m_nVerts; bool m_bSky; };
+    void                BuildSunPolys();
+    std::vector<SunPoly>                    m_SunPolys;
+    std::vector<float>                      m_SunVerts;     // x y z
     std::vector<ModelLight>                 m_ModelLights;
     float                                   m_WorldAmbient[3];  // 0..255
 
@@ -1192,6 +1345,8 @@ private:
     bool                                    m_bSkyDef = false;
     float                                   m_SkyViewMin[3] = { 0, 0, 0 };
     float                                   m_SkyViewMax[3] = { 0, 0, 0 };
+    float                                   m_SkyMin[3] = { 0, 0, 0 };     // its whole box: SkyDims
+    float                                   m_SkyMax[3] = { 0, 0, 0 };
     bool                IsSkyModel(const LTWorldModelHeader* p) const
     {
         for (size_t i = 0; i < m_SkyModels.size(); ++i) if (m_SkyModels[i] == p) return true;
@@ -1217,6 +1372,14 @@ private:
         bool                            m_bHasLocal;
         float                           m_Local[16];
         bool                            m_bLast;
+        // Its object has FLAG_FOGDISABLE (LT_SKYFOGALL=1 = fogged, old), or it
+        // is drawn as ADDED LIGHT: the first surface has SURF_ADDITIVE
+        // (0x80000) -- flares, M11's sun, M12S03's Clouds2 (nolfsrc world.md
+        // 2.5, 3.3; LT_NOSKYADD=1 = blended by alpha, old).
+        bool                            m_bNoFog;
+        // Its object's colour (GetModelColor), white when it has none.
+        bool                            m_bTint = false;
+        float                           m_fTint[3] = { 1.0f, 1.0f, 1.0f };
     };
     void                SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out);
     std::map<std::string, CachedTex*>       m_Textures;
@@ -1248,10 +1411,10 @@ private:
         std::vector<unsigned int>   m_TriPoly;          // each triangle's polygon (5ea)
         unsigned int                m_nIdxFirst = 0, m_nIdxCount = 0;   // this view's (5ea)
     };
-    // m_EnvPolys: the env-mapped polygons the recorder left out (5el),
-    // drawn every frame from the eye.
+    // m_LivePolys: the polygons the recorder left out (DeferPoly), drawn
+    // every frame: env-mapped (5el) and panning ones.
     struct StaticModel { std::vector<StaticRun> m_Runs; unsigned int m_nTris = 0;
-                         std::vector<int> m_EnvPolys; };
+                         std::vector<int> m_LivePolys; };
     struct StaticWorld
     {
         bool                        m_bValid  = false;
@@ -1509,5 +1672,15 @@ bool LTWorldScene_LivePose(size_t nWorldIndex, float* pPos3, float* pQuat4);
 // loops. False when there is no live object (walk mode).
 typedef bool (*LTWorldLiveAnimFn)(unsigned int nWorldIndex, int* pnAnim, float* pfSeconds, bool* pbLoop);
 void LTWorldScene_SetLiveAnimQuery(LTWorldLiveAnimFn fn);
+
+// ⚠️ AND WHAT ITS LIGHT DEPENDS ON: colour, FLAG_NOLIGHT, the sun it was found to
+// stand in, its size, the handle the model hook asks about. Fills only those
+// of `io`. False when there is no live object (walk mode).
+typedef bool (*LTWorldLiveLookFn)(unsigned int nWorldIndex, LTDynamicModel& io);
+void LTWorldScene_SetLiveLookQuery(LTWorldLiveLookFn fn);
+
+// The lights on a model as its own scale (3 floats) moves them; pWorld16 is its
+// matrix without the scale. Public for the test.
+void LTWorldLightsThroughScale(const float* pWorld16, const float* pScale3, LTModelDraw::LTModelLighting& io);
 
 #endif // __LT_WORLD_RENDER_H__

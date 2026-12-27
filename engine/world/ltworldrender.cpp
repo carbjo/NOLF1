@@ -46,6 +46,7 @@ namespace
     const unsigned int kWIF_PHYSICSBSP = (1u << 2);
 
     // SURF_ bits, from de_world.h:59.
+    const unsigned int kSURF_SOLID     = (1u << 0);
     const unsigned int kSURF_INVISIBLE = (1u << 2);
     // ⚠️ The LEVEL's own statement that a surface is see-through -- the world
     // equivalent of a prop's Chromakey, and ignored here until 2026-09-12.
@@ -220,13 +221,23 @@ namespace
     // half. A texture whose alpha straddles 128 but sits entirely below an
     // authored `alpharef 96` still erases itself, and a guard that disagreed
     // with the test it is guarding would let exactly that through.
-    // Is EVERY texel below the threshold? See LT3DTexture::m_bFullyTransparent.
-    bool FullyTransparentAt(const std::vector<unsigned char>& rgba, float fRef)
+    // Does the texture show NOTHING? See LT3DTexture::m_bFullyTransparent.
+    //
+    // ⚠️ NOT "every texel is below the alpha-test threshold", which this used
+    // to ask. A see-through surface is BLENDED, so an alpha of 64 is a quarter
+    // of a pane of glass, not a hole: the game's faint glass is authored at
+    // 32-111 (Gl0001-4, Gl0093, Gl0125, Gl0131, the cars' windows, some
+    // water), 2,913 polygons in the shipped levels, and none of it was drawn
+    // (T01S02's reception). The original skips SURF_INVISIBLE and nothing else.
+    //
+    // 15 is `tex\invisible.dtx`, the most a texture that is meant to show
+    // nothing carries; every other such texture is 0 throughout, and the
+    // faintest real glass peaks at 39.
+    bool ShowsNothing(const std::vector<unsigned char>& rgba)
     {
         if (rgba.size() < 4) return false;
-        const unsigned char nRef = (unsigned char)(fRef * 255.0f + 0.5f);
         for (size_t i = 3; i < rgba.size(); i += 4)
-            if (rgba[i] >= nRef) return false;
+            if (rgba[i] > 15) return false;
         return true;
     }
 
@@ -626,6 +637,43 @@ namespace { double g_fSpriteClock = 0.0; }
 void   LTWorldSetSpriteClock(double fSeconds) { g_fSpriteClock = fSeconds > 0.0 ? fSeconds : 0.0; }
 double LTWorldSpriteClock()                   { return g_fSpriteClock; }
 
+// ---- THE "Pan" SURFACE EFFECT -- see ltworldrender.h -------------------- //
+//
+// ⚠️ lithtech.exe's rule (UpdateEffect 0x0042f120, then the texture coordinates
+// again, 0x00421fc0), every frame for every such surface, seen or not:
+//
+//     O(t) = O + P (rate0 t) + Q (rate1 t),   u = (p - O(t)).P, v = (p - O(t)).Q
+//
+// so P and Q, which carry the texel scale, enter SQUARED: T01S02's waterfalls
+// are "Pan 0 2000" on a Q of length 0.128 -- 32.8 texels a second, which is 256
+// units a second down the wall. It is one offset for the whole surface, and it
+// is wrapped here in double precision: unwrapped, a float loses the texel after
+// a while in a level.
+bool LTSurfacePans(const LTWorldSurface& sf)
+{
+    if (sf.m_fPan[0] == 0.0f && sf.m_fPan[1] == 0.0f) return false;
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOSURFPAN") != 0);
+        if (b) { printf("[LT3D] LT_NOSURFPAN=1 -- panning surfaces (water and others) stand still (old)\n"); fflush(stdout); }
+        return b; }();
+    return !s_bOff;
+}
+
+void LTSurfacePan(const LTWorldSurface& sf, int nW, int nH, float* pU, float* pV)
+{
+    double PP = 0.0, PQ = 0.0, QQ = 0.0;
+    for (int k = 0; k < 3; ++k)
+    {
+        PP += (double)sf.m_P[k] * sf.m_P[k];
+        PQ += (double)sf.m_P[k] * sf.m_Q[k];
+        QQ += (double)sf.m_Q[k] * sf.m_Q[k];
+    }
+    const double a = sf.m_fPan[0] * LTWorldSpriteClock();
+    const double b = sf.m_fPan[1] * LTWorldSpriteClock();
+    *pU = (float)fmod(-(PP * a + PQ * b), (double)(nW > 0 ? nW : 1));
+    *pV = (float)fmod(-(PQ * a + QQ * b), (double)(nH > 0 ? nH : 1));
+}
+
 bool LTRotatableSpritesEnabled()
 {
     static const bool b = []() {
@@ -722,6 +770,78 @@ bool LTEnvMapsEnabled()
     return !s_bOff && s_bEnvConsole;
 }
 float LTEnvMapScale() { return s_fEnvScale; }
+
+// See ltworldrender.h.
+namespace { bool s_bDetailConsole = true, s_bDetailAdd = true; float s_fDetailScale = 1.0f; }
+void LTWorldSetDetailTextures(bool bOn, bool bAdd, float fScale)
+{
+    s_bDetailConsole = bOn;
+    s_bDetailAdd = bAdd;
+    s_fDetailScale = (fScale > 0.0f && fScale < 1000.0f) ? fScale : 1.0f;
+}
+
+// See ltworldrender.h.
+namespace
+{
+    float s_SunDir[3] = { 0.0f, -0.8944272f, -0.4472136f };     // d3d.ren's (0,-2,-1)
+    float s_SunRGB[3] = { 0.0f, 0.0f, 0.0f };
+    bool  s_bSunApply = true;
+    float s_fSunVariance = 0.05f;
+}
+void LTWorldSetSunDir(const float* p)
+{
+    if (!p) return;
+    const float l2 = p[0]*p[0] + p[1]*p[1] + p[2]*p[2];
+    if (!(l2 >= 0.001f) || l2 > 1e30f) { s_SunDir[0] = 1.0f; s_SunDir[1] = s_SunDir[2] = 0.0f; return; }
+    const float n = 1.0f / sqrtf(l2);
+    for (int k = 0; k < 3; ++k) s_SunDir[k] = p[k] * n;
+}
+void LTWorldSetSunColor(const float* p)
+{
+    if (p) for (int k = 0; k < 3; ++k) s_SunRGB[k] = (p[k] == p[k]) ? p[k] : 0.0f;
+}
+void LTWorldGetSun(float* pDir3, float* pRGB255)
+{
+    for (int k = 0; k < 3; ++k)
+    {
+        if (pDir3)   pDir3[k]   = s_SunDir[k];
+        if (pRGB255) pRGB255[k] = s_SunRGB[k];
+    }
+}
+void LTWorldSetSunRule(bool bApply, float fVariance)
+{
+    s_bSunApply = bApply;
+    // Below 0 or not a number would never stop halving; above 1 stops at once.
+    s_fSunVariance = (fVariance >= 0.0f) ? fVariance : 0.05f;
+    if (s_fSunVariance > 0.0f && s_fSunVariance < 0.0001f) s_fSunVariance = 0.0001f;
+}
+bool LTSunlightEnabled()
+{
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOSUNLIGHT") != 0);
+        if (b) { printf("[LT3D] LT_NOSUNLIGHT=1 -- the sun does not light models (old)\n"); fflush(stdout); }
+        return b; }();
+    return !s_bOff && s_bSunApply;
+}
+
+int LTDetailMode()
+{
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NODETAILTEX") != 0);
+        if (b) { printf("[LT3D] LT_NODETAILTEX=1 -- world detail textures are not drawn (old)\n"); fflush(stdout); }
+        return b; }();
+    return (s_bOff || !s_bDetailConsole) ? 0 : (s_bDetailAdd ? 1 : 2);
+}
+float LTDetailScale() { return s_fDetailScale; }
+
+int LTEnvMapOp()
+{
+    static const bool s_bOld = []() {
+        const bool b = (getenv("LT_OLDENVBLEND") != 0);
+        if (b) { printf("[LT3D] LT_OLDENVBLEND=1 -- world environment maps only add light (old)\n"); fflush(stdout); }
+        return b; }();
+    return s_bOld ? 0 : (s_bDetailAdd ? 1 : 2);
+}
 
 bool LTOneSidedWorld()
 {
@@ -1337,8 +1457,7 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
                 if (b) { printf("[LT3D] LT_OLDWORLDALPHA=1 -- world textures alpha-tested without an authored alpharef\n"); fflush(stdout); }
                 return b; }();
             if (nRef < 0 && !s_bOld) pC->m_Tex.m_bAlphaTest = false;
-            pC->m_Tex.m_bFullyTransparent =
-                FullyTransparentAt(pC->m_RGBA, pC->m_Tex.m_fAlphaRef);
+            pC->m_Tex.m_bFullyTransparent = ShowsNothing(pC->m_RGBA);
         }
         pC->m_nSurfaceType     = dtx.GetUserFlags();
         pC->m_bValid = pC->m_Tex.m_Width > 0 && pC->m_Tex.m_Height > 0;
@@ -1402,39 +1521,54 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
     // when it uploads with one (DXT, 5551, an alpharef, 4444); the 816
     // 32-bit textures with an unused all-zero channel read as 1, as D3D
     // reads a texture without alpha.
-    if (pC->m_bValid && !bBlend)
+    //
+    // ⚠️ ...OR ITS DETAIL TEXTURE (LT3DTexture::m_pDetail), `DetailTex <dtx>`.
+    // The original's loader links ONE second texture (clientrender.cpp
+    // 0x00461e30): DetailTex returns before EnvMap is looked for. Attached
+    // whatever DetailTextures says; the draw asks the switch.
+    const std::string sDetail = (pC->m_bValid && !bBlend) ? dtx.GetCommandArg("DetailTex") : std::string();
+    const std::string sEnv = (pC->m_bValid && !bBlend && sDetail.empty()) ? dtx.GetCommandArg("EnvMap") : std::string();
+    if (!sDetail.empty() && LowerOf(sDetail) != LowerOf(sName))
     {
-        const std::string sCmd = dtx.GetCommandString();
-        const char* p = sCmd.c_str();
-        while (*p)
+        const LT3DTexture* pD = GetTexture(sDetail);
+        if (pD && pD->m_Width > 0 && pD->m_Height > 0)
         {
-            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-            const char* q = p;
-            while (*q && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') ++q;
-            const bool bTok = (q - p == 6) && strncasecmp(p, "EnvMap", 6) == 0;
-            p = q;
-            if (!bTok) continue;
-            while (*p == ' ' || *p == '\t') ++p;
-            q = p;
-            while (*q && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') ++q;
-            std::string sEnv(p, (size_t)(q - p));
-            if (sEnv.size() >= 2 && sEnv[0] == '"' && sEnv[sEnv.size() - 1] == '"')
-                sEnv = sEnv.substr(1, sEnv.size() - 2);
-            if (!sEnv.empty() && LowerOf(sEnv) != LowerOf(sName))
-            {
-                pC->m_Tex.m_pEnvMap = GetTexture(sEnv);
-                pC->m_Tex.m_bEnvBaseAlpha = dtx.AlphaIsMeaningful()
-                                            || (dtx.GetIFlags() & CLTDtx::kPrefer4444) != 0;
-                // LT_ENVTRACE=1 -- each texture given an env map, as it loads.
-                if (getenv("LT_ENVTRACE"))
-                {
-                    printf("[ENV] %s -> %s%s, base alpha %s\n", sName.c_str(), sEnv.c_str(),
-                           pC->m_Tex.m_pEnvMap ? "" : " (NOT LOADED)",
-                           pC->m_Tex.m_bEnvBaseAlpha ? "counts" : "reads 1");
-                    fflush(stdout);
-                }
-            }
-            break;
+            // r_DrawOverlayDetail: the base's TEXELS (editor size, as the
+            // surface's coordinates are authored), rotated by the DTX's detail
+            // angle in degrees, times its detail scale, over the detail
+            // texture's own editor size.
+            float fScale = dtx.GetDetailTextureScale();
+            if (!(fScale > 0.0f && fScale < 101.0f)) fScale = 1.0f;     // the original's own check
+            const float fA = (float)dtx.GetDetailTextureAngle() * 3.14159265f / 180.0f;
+            const float U = fScale * (float)(pC->m_Tex.m_Width  >> pC->m_Tex.m_nUVShift) / (float)(pD->m_Width  >> pD->m_nUVShift);
+            const float V = fScale * (float)(pC->m_Tex.m_Height >> pC->m_Tex.m_nUVShift) / (float)(pD->m_Height >> pD->m_nUVShift);
+            pC->m_Tex.m_pDetail = pD;
+            pC->m_Tex.m_DetailM[0] =  cosf(fA) * U;
+            pC->m_Tex.m_DetailM[1] = -sinf(fA) * V;
+            pC->m_Tex.m_DetailM[2] =  sinf(fA) * U;
+            pC->m_Tex.m_DetailM[3] =  cosf(fA) * V;
+        }
+        // LT_DETAILTRACE=1 -- each texture given a detail texture, as it loads.
+        if (getenv("LT_DETAILTRACE"))
+        {
+            const float* m = pC->m_Tex.m_DetailM;
+            printf("[DETAIL] %s -> %s%s (%.2f %.2f %.2f %.2f)\n", sName.c_str(), sDetail.c_str(),
+                   pC->m_Tex.m_pDetail ? "" : " (NOT LOADED)", m[0], m[1], m[2], m[3]);
+            fflush(stdout);
+        }
+    }
+    if (!sEnv.empty() && LowerOf(sEnv) != LowerOf(sName))
+    {
+        pC->m_Tex.m_pEnvMap = GetTexture(sEnv);
+        pC->m_Tex.m_bEnvBaseAlpha = dtx.AlphaIsMeaningful()
+                                    || (dtx.GetIFlags() & CLTDtx::kPrefer4444) != 0;
+        // LT_ENVTRACE=1 -- each texture given an env map, as it loads.
+        if (getenv("LT_ENVTRACE"))
+        {
+            printf("[ENV] %s -> %s%s, base alpha %s\n", sName.c_str(), sEnv.c_str(),
+                   pC->m_Tex.m_pEnvMap ? "" : " (NOT LOADED)",
+                   pC->m_Tex.m_bEnvBaseAlpha ? "counts" : "reads 1");
+            fflush(stdout);
         }
     }
     return pC->m_bValid ? &pC->m_Tex : 0;
@@ -1529,9 +1663,15 @@ const LT3DTexture* CLTWorldScene::GetSpriteTexture(const std::string& sName,
 //
 // ----------------------------------------------------------------------- //
 
-const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName, float fAlpha)
+const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName, float fAlpha, bool bAdd)
 {
-    const std::string sKey = sName + "|objalpha";
+    // ⚠️ AN ANIMATED `.spr` SURFACE IS ITS FRAME OF THE MOMENT. The entry below
+    // is a copy, made once: keyed by the sprite's own name it stayed on the
+    // frame it was first asked for, and M11S01's neon signs stood still.
+    const std::string sNow = SpriteFrameNow(sName);
+    if (sNow != sName) return GetObjectAlphaTexture(sNow, fAlpha, bAdd);
+
+    const std::string sKey = sName + (bAdd ? "|objadd" : "|objalpha");
 
     CachedTex* pC = 0;
     std::map<std::string, CachedTex*>::iterator it = m_Textures.find(sKey);
@@ -1550,8 +1690,20 @@ const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName
             pC->m_Tex = *pBase;
             pC->m_Tex.m_bAlphaTest = false;
             pC->m_Tex.m_bBlend     = true;
-            pC->m_Tex.m_nBlendOp   = 0;
-            if (pBase->m_pRGBA && pBase->m_Width > 0 && pBase->m_Height > 0)
+            pC->m_Tex.m_nBlendOp   = bAdd ? 1 : 0;
+            // ⚠️ ADDED LIGHT IS SHOWN BY ITS COLOUR, NOT ITS ALPHA. The flares'
+            // alpha channel is empty, so "shows nothing" -- measured on the
+            // alpha -- had DrawModel skip them; here it means all black.
+            if (bAdd)
+            {
+                bool bBlack = true;
+                const size_t nBytes = pBase->m_pRGBA && pBase->m_Width > 0 && pBase->m_Height > 0
+                                    ? (size_t)pBase->m_Width * pBase->m_Height * 4 : 0;
+                for (size_t q = 0; bBlack && q < nBytes; q += 4)
+                    if (pBase->m_pRGBA[q] | pBase->m_pRGBA[q + 1] | pBase->m_pRGBA[q + 2]) bBlack = false;
+                pC->m_Tex.m_bFullyTransparent = bBlack;
+            }
+            if (!bAdd && pBase->m_pRGBA && pBase->m_Width > 0 && pBase->m_Height > 0)
             {
                 const size_t nBytes = (size_t)pBase->m_Width * pBase->m_Height * 4;
                 const unsigned char n0 = pBase->m_pRGBA[3];
@@ -2444,6 +2596,8 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
                     {
                         const LTWorldProperty* pP = obj[i].Find(kInner[k]);
                         const float t = pD->m_Vec[k] * (pP ? pP->m_fReal : 0.1f);
+                        m_SkyMin[k] = pos[k] - pD->m_Vec[k];
+                        m_SkyMax[k] = pos[k] + pD->m_Vec[k];
                         m_SkyViewMin[k] = pos[k] - t;
                         m_SkyViewMax[k] = pos[k] + t;
                     }
@@ -2478,7 +2632,9 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
     // be in place.
     ComputeFloorDrops();
 
+    BuildLightGrid();
     BuildModelLights();
+    BuildSunPolys();
 
     BuildMirrors();
 
@@ -2530,6 +2686,18 @@ void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, floa
 }
 
 
+bool CLTWorldScene::GetSkyDef(float* pMin3, float* pMax3, float* pViewMin3, float* pViewMax3) const
+{
+    if (!m_bSkyDef) return false;
+    for (int k = 0; k < 3; ++k)
+    {
+        pMin3[k] = m_SkyMin[k];          pMax3[k] = m_SkyMax[k];
+        pViewMin3[k] = m_SkyViewMin[k];  pViewMax3[k] = m_SkyViewMax[k];
+    }
+    return true;
+}
+
+
 void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out)
 {
     out.clear();
@@ -2545,8 +2713,28 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
         d.m_pModel = &M;
         d.m_bHasLocal = pXform && pXform->GetModelTransform(M.m_sName, d.m_Local);
         d.m_bLast = false;
+        static const bool s_bFogAll = []() {
+            const bool b = (getenv("LT_SKYFOGALL") != 0);
+            if (b) { printf("[LT3D] LT_SKYFOGALL=1 -- sky objects with FLAG_FOGDISABLE fogged all the same (old)\n"); fflush(stdout); }
+            return b; }();
+        d.m_bNoFog = !s_bFogAll && pXform && pXform->IsModelUnfogged(M.m_sName);
+        d.m_bTint = ModelTinted(M, pXform, d.m_fTint);
         d.m_Tex.assign(M.m_Textures.size(), (const LT3DTexture*)0);
-        if (bObjAlpha)
+        static const bool s_bNoAdd = []() {
+            const bool b = (getenv("LT_NOSKYADD") != 0);
+            if (b) { printf("[LT3D] LT_NOSKYADD=1 -- additive sky objects blended by alpha (old)\n"); fflush(stdout); }
+            return b; }();
+        // Translucent (0x8) and additive (0x80000), read off the first surface.
+        const unsigned int nSurf = M.m_Surfaces.empty() ? 0u : M.m_Surfaces[0].m_nFlags;
+        if (!s_bNoAdd && (nSurf & 0x8u) && (nSurf & 0x80000u))
+        {
+            if (d.m_bTint && !(d.m_fTint[0] > 0.0f || d.m_fTint[1] > 0.0f || d.m_fTint[2] > 0.0f)) continue;
+            for (size_t k = 0; k < M.m_Textures.size(); ++k)
+                d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], 1.0f, true);
+            d.m_ePass = kPassAll; d.m_bOrdered = true; d.m_bNoFog = true;
+            out.push_back(d);
+        }
+        else if (bObjAlpha)
         {
             for (size_t k = 0; k < M.m_Textures.size(); ++k)
                 d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha);
@@ -3139,28 +3327,75 @@ void CLTWorldScene::ForEachActiveMirror(bool bGlass, const float* MVP, const flo
 // exists for no reason except to light her -- and the Windows build shows her
 // face at ~1.0x its texture, warm. The invented light gave ~0.6x, grey.
 //
-// The rule is the lineage's (donor setupmodel.cpp + renderlight.cpp):
+// The rule is d3d.ren's (0x10019d64, 0x10019a70, 0x1000925f) and the grid's is
+// lithtech.exe's (0x00424590, 0x00423e00) -- see BuildLightGrid and
+// ComputeModelLighting:
 //
-//   ambient   = the world's `AmbientLight` + the console's `ModelAdd`
-//   each light that lights models is SAMPLED ONCE AT THE OBJECT'S POSITION
-//             (distance falloff, and the cone for a DirLight) and applied as a
-//             DIRECTIONAL light from the light toward the object
-//   vertex    = clamp( ambient + SUM colour_i * max(0, N . -dir_i) )
+//   light(vertex) = GRID at the object's origin
+//                 + the SUN's pull (AddSun)
+//                 + each light near the object that is not in the grid:
+//                   colour x max(0, N . -dir) x (1 - d^2/r^2), d the vertex's own
+//   drawn         = light x object colour x 2 (while `Saturate` is set) + ModelAdd
 //
-// Which lights light models, read from the level:
-//   Light        when `LightObjects` is set           (M01S01: 145, all set)
-//   ObjectLight  always -- it lights nothing else     (M01S01: 29)
-//   DirLight     when `LightObjects` is set; a spot   (M01S01: 6)
+// ⚠️ THE GRID HAS NO DIRECTION, and most of a level's lights are in it: every
+// Light / DirLight / ObjectLight with `FastLightObjects` set. So a character far
+// from the sun and from the slow lights is lit evenly all round. That is the
+// original, not something missing.
 //
-// ⚠️ NOT YET: `StaticSunLight` (needs a sky-visibility ray, as the donor casts)
-// and the world's LIGHT TABLE -- the per-cell ambient `LightTableRes` refers
-// to, which v66 stores somewhere this port does not read. The world's single
-// `AmbientLight` stands in for it. Both are named here so their absence is a
-// known gap and not a surprise.
+// ⚠️ BrightScale IS NOT READ -- the original's light reader does not know the
+// property (it scales the baked lightmaps only).
 namespace
 {
     float g_ModelAdd[3] = { 50.0f, 50.0f, 50.0f };      // shipped autoexec.cfg
 
+    // LT_FITTEDMODELLIGHT=1 -- what this port did until 2026-12-27: the world's
+    // one AmbientLight, and every light sampled at the object with a rule fitted
+    // to a picture (below). Announces itself.
+    bool FittedModelLight()
+    {
+        static const bool b = (getenv("LT_FITTEDMODELLIGHT") != 0);
+        static const bool bSaid = (b ? (printf("[MODELLIGHT] LT_FITTEDMODELLIGHT=1 -- models lit by the port's "
+                                               "FITTED rule, not the original's light grid (old)\n"),
+                                        fflush(stdout), true) : true);
+        (void)bSaid;
+        return b;
+    }
+
+    // d3d.ren's MaxModelLights, and the VisRadius of a model that states none.
+    const int   kMaxModelLights = 4;
+    const float kDefaultVisRadius = 50.0f;
+
+    // "Name arg arg;Name arg ..." -- the arguments of the first statement called
+    // pName (any case) that has at least nMin of them. How the original reads a
+    // level's info string and a model's command string.
+    bool CommandArgs(const char* pText, const char* pName, int nMin, float* pOut)
+    {
+        const size_t nName = strlen(pName);
+        for (const char* p = pText; p && *p; )
+        {
+            while (*p == ' ' || *p == '\t' || *p == ';' || *p == '\r' || *p == '\n') ++p;
+            const char* pEnd = strchr(p, ';');
+            const std::string st(p, pEnd ? (size_t)(pEnd - p) : strlen(p));
+            if (st.size() > nName && strncasecmp(st.c_str(), pName, nName) == 0 && isspace((unsigned char)st[nName]))
+            {
+                const char* q = st.c_str() + nName;
+                int n = 0;
+                for (; n < nMin; ++n)
+                {
+                    char* pNext = 0;
+                    const float f = strtof(q, &pNext);
+                    if (pNext == q) break;
+                    pOut[n] = f; q = pNext;
+                }
+                if (n == nMin) return true;
+            }
+            p = pEnd;
+        }
+        return false;
+    }
+
+    // ---- the FITTED rule, LT_FITTEDMODELLIGHT=1 only ---- //
+    //
     // ⚠️ FITTED, NOT DERIVED -- and said so. The donor gives every light a
     // convert-to-ambient fraction; NOLF 1's lights state none and there is no
     // LT2 renderer source to read it from. So it was fitted to the Windows
@@ -3191,6 +3426,16 @@ namespace
     }
 
     // LT_OLDMODELLIGHT=1 -- the invented light, for an A/B. Announces itself.
+    // LT_NOLIGHTSCALE=1 = the light on a model takes no notice of its scale (old).
+    bool LightScaleOff()
+    {
+        static const bool s_b = []() {
+            const bool b = (getenv("LT_NOLIGHTSCALE") != 0);
+            if (b) { printf("[MODELLIGHT] LT_NOLIGHTSCALE=1 -- a scaled model lit as if it were not scaled (old)\n"); fflush(stdout); }
+            return b; }();
+        return s_b;
+    }
+
     bool OldModelLight()
     {
         static const bool b = (getenv("LT_OLDMODELLIGHT") != 0);
@@ -3689,9 +3934,169 @@ void CLTWorldScene::SetModelAdd(const float* pRGB255)
     }
 }
 
+// ⚠️ THE LEVEL'S LIGHT GRID -- lithtech.exe's, computed at level load (it is not
+// in the level file): a point every `LightTableRes` units (250 when the level
+// does not say) from the level's lowest corner, three bytes each. Every point
+// starts as the level's `AmbientLight`; then each light in it adds
+//
+//     colour x (1 - d/radius)^2       cut to 0..255 and to a whole number
+//
+// after EVERY light, in the level's own order. Read by
+// 0x00423e00 (w_ReadWorldLights) and 0x00424590 (w_AddFastLight):
+//   * which: Light, DirLight and ObjectLight whose `LightObjects` is not off (an
+//     ObjectLight has no such property, so always) and whose `FastLightObjects`
+//     is on. ⚠️ That flag is set to on ONCE, before the first object: an object
+//     without the property takes the last one's.
+//   * a DirLight in the grid is NOT a cone: InnerColor, all round.
+//   * the rest are the level's StaticLights, each with its own direction.
+void CLTWorldScene::BuildLightGrid()
+{
+    m_StaticLights.clear();
+    m_Grid.clear();
+    const LTWorldInfo& wi = m_World.GetWorldInfo();
+    const char* pInfo = m_World.GetInfoString();
+
+    float amb[3] = { 0, 0, 0 };
+    if (!CommandArgs(pInfo, "AmbientLight", 3, amb)) amb[0] = amb[1] = amb[2] = 0.0f;
+    for (int k = 0; k < 3; ++k) amb[k] = amb[k] < 0.0f ? 0.0f : (amb[k] > 255.0f ? 255.0f : amb[k]);
+
+    m_fGridCell = 250.0f;
+    CommandArgs(pInfo, "LightTableRes", 1, &m_fGridCell);
+    if (!(m_fGridCell >= 1.0f)) m_fGridCell = 250.0f;       // the original would divide by it
+    size_t nCells = 1;
+    for (int k = 0; k < 3; ++k)
+    {
+        m_GridMin[k] = wi.m_ExtentsMin[k];
+        const float fSize = wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k];
+        const float n = fSize > 0.0f ? fSize / m_fGridCell : 0.0f;
+        m_GridDim[k] = (n < 4096.0f ? (int)n : 4096) + 1;
+        nCells *= (size_t)m_GridDim[k];
+    }
+    // The largest shipped grid is far below this; a broken level must not take
+    // all the memory there is.
+    if (nCells > ((size_t)64 << 20))
+    {
+        printf("[MODELLIGHT] the level's light grid would be %zu points -- one point instead\n", nCells);
+        m_GridDim[0] = m_GridDim[1] = m_GridDim[2] = 1; nCells = 1;
+    }
+    m_Grid.resize(nCells * 3);
+    for (size_t i = 0; i < nCells; ++i)
+        for (int k = 0; k < 3; ++k) m_Grid[i*3 + k] = (unsigned char)amb[k];
+
+    const std::vector<LTWorldObject>& obj = m_World.GetObjects();
+    bool bFast = true;
+    unsigned nFast = 0;
+    for (size_t i = 0; i < obj.size(); ++i)
+    {
+        const std::string& t = obj[i].m_sType;
+        if (t != "Light" && t != "DirLight" && t != "ObjectLight") continue;
+
+        if (const LTWorldProperty* pF = obj[i].Find("FastLightObjects")) bFast = pF->m_bBool;
+        const LTWorldProperty* pLO = obj[i].Find("LightObjects");
+        if (pLO && !pLO->m_bBool) continue;
+
+        StaticLight L;
+        if (!obj[i].GetPos(L.m_Pos)) continue;
+        const LTWorldProperty* pR = obj[i].Find("LightRadius");
+        L.m_fRadius = pR ? pR->m_fReal : 0.0f;
+        if (!(L.m_fRadius > 0.0f)) continue;                // reaches nothing
+        const LTWorldProperty* pC = obj[i].Find("LightColor");
+        if (!pC) pC = obj[i].Find("InnerColor");
+        const LTWorldProperty* pO = obj[i].Find("OuterColor");
+        for (int k = 0; k < 3; ++k)
+        {
+            L.m_Color[k] = pC ? pC->m_Vec[k] : 0.0f;
+            L.m_Outer[k] = pO ? pO->m_Vec[k] : 0.0f;
+        }
+
+        if (!bFast)
+        {
+            float eul[3] = { 0, 0, 0 }, M[16];
+            obj[i].GetEuler(eul);
+            WorldMatrix(L.m_Pos, eul, M);
+            L.m_Dir[0] = M[2]; L.m_Dir[1] = M[6]; L.m_Dir[2] = M[10];   // +Z, forward
+            const LTWorldProperty* pF = obj[i].Find("FOV");
+            L.m_fCone = pF ? cosf(pF->m_fReal * 3.14159265f / 360.0f) : -1.0f;
+            L.m_sName = obj[i].GetName() ? obj[i].GetName() : "";
+            m_StaticLights.push_back(L);
+            continue;
+        }
+
+        ++nFast;
+        int lo[3], hi[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            const float a = (L.m_Pos[k] - L.m_fRadius - m_GridMin[k]) / m_fGridCell;
+            const float b = (L.m_Pos[k] + L.m_fRadius - m_GridMin[k]) / m_fGridCell;
+            const float m = (float)(m_GridDim[k] - 1);
+            lo[k] = (int)(a < 0.0f ? 0.0f : (a > m ? m : a));
+            hi[k] = (int)(b < 0.0f ? 0.0f : (b > m ? m : b));
+        }
+        const float r2 = L.m_fRadius * L.m_fRadius;
+        for (int z = lo[2]; z <= hi[2]; ++z)
+            for (int y = lo[1]; y <= hi[1]; ++y)
+                for (int x = lo[0]; x <= hi[0]; ++x)
+                {
+                    const float dx = x * m_fGridCell + m_GridMin[0] - L.m_Pos[0];
+                    const float dy = y * m_fGridCell + m_GridMin[1] - L.m_Pos[1];
+                    const float dz = z * m_fGridCell + m_GridMin[2] - L.m_Pos[2];
+                    const float d2 = dx*dx + dy*dy + dz*dz;
+                    if (d2 >= r2) continue;
+                    const float f = 1.0f - sqrtf(d2) / L.m_fRadius;
+                    unsigned char* c = &m_Grid[(((size_t)z * m_GridDim[1] + y) * m_GridDim[0] + x) * 3];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const float v = c[k] + L.m_Color[k] * f * f;
+                        c[k] = (unsigned char)(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
+                    }
+                }
+    }
+
+    printf("[MODELLIGHT] light grid %d x %d x %d, a point every %.0f, from AmbientLight %.0f %.0f %.0f "
+           "and %u light(s); %zu more light models themselves; ModelAdd %.0f %.0f %.0f\n",
+           m_GridDim[0], m_GridDim[1], m_GridDim[2], m_fGridCell, amb[0], amb[1], amb[2], nFast,
+           m_StaticLights.size(), g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2]);
+    fflush(stdout);
+}
+
+// d3d.ren 0x1001ab1a: the eight points around the place, mixed.
+//
+// ⚠️ PAST THE LAST POINT IT READS ON IN MEMORY, as the original does: the level
+// ends up to one step beyond the last point of each row, and there the "next"
+// point is the first of the following row. Only where the original would read
+// beyond the grid itself -- whatever lay there -- the last point is used again.
+void CLTWorldScene::SampleLightGrid(const float* p, float* pRGB) const
+{
+    pRGB[0] = pRGB[1] = pRGB[2] = 0.0f;
+    if (m_Grid.empty()) return;
+    int idx[3]; float t[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        const float f = (p[k] - m_GridMin[k]) / m_fGridCell, m = (float)(m_GridDim[k] - 1);
+        idx[k] = (int)(f < 0.0f ? 0.0f : (f > m ? m : f));
+        t[k] = f - floorf(f);
+        if (!(t[k] >= 0.0f && t[k] <= 1.0f)) t[k] = 0.0f;
+    }
+    const size_t nRow = (size_t)m_GridDim[0], nSlice = nRow * m_GridDim[1], nAll = m_Grid.size() / 3;
+    const size_t n0 = idx[2] * nSlice + idx[1] * nRow + idx[0];
+    for (int c = 0; c < 8; ++c)
+    {
+        const float w = ((c & 1) ? t[0] : 1.0f - t[0]) * ((c & 2) ? t[1] : 1.0f - t[1])
+                      * ((c & 4) ? t[2] : 1.0f - t[2]);
+        if (w <= 0.0f) continue;
+        size_t n = n0;
+        const size_t step[3] = { 1, nRow, nSlice };
+        for (int k = 0; k < 3; ++k)
+            if ((c & (1 << k)) && n + step[k] < nAll) n += step[k];
+        for (int k = 0; k < 3; ++k) pRGB[k] += m_Grid[n*3 + k] * w;
+    }
+}
+
+// The fitted rule's lights -- LT_FITTEDMODELLIGHT=1.
 void CLTWorldScene::BuildModelLights()
 {
     m_ModelLights.clear();
+    if (!FittedModelLight()) return;
     m_WorldAmbient[0] = m_WorldAmbient[1] = m_WorldAmbient[2] = 0.0f;
 
     // "AmbientLight 48 48 48;LightTableRes 1024;..."
@@ -3751,9 +4156,290 @@ void CLTWorldScene::BuildModelLights()
            g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2]);
 }
 
-void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
+// ---- THE SUN -- see ltworldrender.h ---------------------------------------- //
+
+void CLTWorldScene::BuildSunPolys()
+{
+    m_SunPolys.clear();
+    m_SunVerts.clear();
+    const std::vector<LTWorldModelHeader>& mdl = m_World.GetModels();
+    unsigned nSky = 0;
+    for (size_t m = 0; m < mdl.size(); ++m)
+    {
+        const LTWorldModelHeader& M = mdl[m];
+        if (!LTIsMainWorldBSP(M)) continue;
+        for (size_t q = 0; q < M.m_Polys.size(); ++q)
+        {
+            const LTWorldPoly& po = M.m_Polys[q];
+            const size_t nv = po.m_Verts.size();
+            if (nv < 3 || po.m_nSurface >= M.m_Surfaces.size()) continue;
+            const unsigned nFlags = M.m_Surfaces[po.m_nSurface].m_nFlags;
+            if (!(nFlags & kSURF_SOLID)) continue;
+
+            // Newell's plane, as CLTWorldVis::Build has it: + is the side the
+            // polygon is seen from.
+            double n[3] = { 0, 0, 0 }, c[3] = { 0, 0, 0 };
+            SunPoly sp;
+            sp.m_nFirst = (unsigned)(m_SunVerts.size() / 3);
+            sp.m_nVerts = (unsigned)nv;
+            for (size_t v = 0; v < nv; ++v)
+            {
+                const float* A = M.m_Points[po.m_Verts[v].m_nPoint].m_Pos;
+                const float* B = M.m_Points[po.m_Verts[(v + 1) % nv].m_nPoint].m_Pos;
+                n[0] += (double)(A[1] - B[1]) * (A[2] + B[2]);
+                n[1] += (double)(A[2] - B[2]) * (A[0] + B[0]);
+                n[2] += (double)(A[0] - B[0]) * (A[1] + B[1]);
+                for (int k = 0; k < 3; ++k) { c[k] += A[k]; m_SunVerts.push_back(A[k]); }
+            }
+            const double L = sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+            if (!(L > 1e-6)) { m_SunVerts.resize((size_t)sp.m_nFirst * 3); continue; }
+            double fDist = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                sp.m_N[k] = (float)(n[k] / L);
+                sp.m_C[k] = (float)(c[k] / (double)nv);
+                fDist += n[k] / L * c[k] / (double)nv;
+            }
+            sp.m_fDist = (float)fDist;
+            float r2 = 0.0f;
+            for (size_t v = 0; v < nv; ++v)
+            {
+                const float* A = &m_SunVerts[((size_t)sp.m_nFirst + v) * 3];
+                const float e[3] = { A[0] - sp.m_C[0], A[1] - sp.m_C[1], A[2] - sp.m_C[2] };
+                r2 = fmaxf(r2, e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+            }
+            sp.m_fR2 = (sqrtf(r2) + 0.1f) * (sqrtf(r2) + 0.1f);
+            sp.m_bSky = (nFlags & kSURF_SKY) != 0;
+            if (sp.m_bSky) ++nSky;
+            m_SunPolys.push_back(sp);
+        }
+    }
+    if (getenv("LT_LIGHTTRACE"))
+        printf("[SUN] %zu solid polygons in the main world, %u of them sky\n", m_SunPolys.size(), nSky);
+}
+
+// ⚠️ THE ORIGINAL WALKS THE BSP; this takes the NEAREST polygon of the same set
+// met from its front, which is what that walk returns -- the main world's node
+// tree is not kept by CLTWorld (only the VisBSP's is). It runs once per object,
+// so a plain loop over the level's polygons is cheap enough.
+bool CLTWorldScene::SeesSky(const float* p, const float* pRay3) const
+{
+    float fBest = 1.0f;
+    const SunPoly* pHit = 0;
+    for (size_t i = 0; i < m_SunPolys.size(); ++i)
+    {
+        const SunPoly& P = m_SunPolys[i];
+        const float fRate = P.m_N[0]*pRay3[0] + P.m_N[1]*pRay3[1] + P.m_N[2]*pRay3[2];
+        if (!(fRate < 0.0f)) continue;                          // met from behind, or never
+        const float d = P.m_N[0]*p[0] + P.m_N[1]*p[1] + P.m_N[2]*p[2] - P.m_fDist;
+        if (!(d > 0.01f)) continue;
+        const float t = d / -fRate;
+        if (!(t < fBest)) continue;
+        const float h[3] = { p[0] + pRay3[0]*t, p[1] + pRay3[1]*t, p[2] + pRay3[2]*t };
+        const float c[3] = { h[0] - P.m_C[0], h[1] - P.m_C[1], h[2] - P.m_C[2] };
+        if (c[0]*c[0] + c[1]*c[1] + c[2]*c[2] > P.m_fR2) continue;
+        // Inside every edge, by the original's 0.01.
+        bool bIn = true;
+        const float* V = &m_SunVerts[(size_t)P.m_nFirst * 3];
+        for (unsigned v = 0; v < P.m_nVerts && bIn; ++v)
+        {
+            const float* A = V + v * 3;
+            const float* B = V + ((v + 1) % P.m_nVerts) * 3;
+            const float e[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] };
+            float n[3] = { P.m_N[1]*e[2] - P.m_N[2]*e[1],
+                           P.m_N[2]*e[0] - P.m_N[0]*e[2],
+                           P.m_N[0]*e[1] - P.m_N[1]*e[0] };     // N x edge: inwards
+            const float l = sqrtf(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+            if (l <= 0.0f) continue;
+            if ((n[0]*(h[0]-A[0]) + n[1]*(h[1]-A[1]) + n[2]*(h[2]-A[2])) / l < -0.01f) bIn = false;
+        }
+        if (!bIn) continue;
+        fBest = t;
+        pHit = &P;
+    }
+    return pHit && pHit->m_bSky;
+}
+
+float CLTWorldScene::SunAmount(const float* p, const float* pRight3, float r,
+                               const float* D, float fVar) const
+{
+    const LTWorldInfo& wi = m_World.GetWorldInfo();
+    float fSize = 0.0f;
+    for (int k = 0; k < 3; ++k)
+    { const float e = wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k]; fSize += e * e; }
+    fSize = sqrtf(fSize);
+    const float ray[3] = { D[0] * fSize * -2.0f, D[1] * fSize * -2.0f, D[2] * fSize * -2.0f };
+    if (fVar == 0.0f) return SeesSky(p, ray) ? 1.0f : 0.0f;
+
+    // The object's edge across the light: right x direction, its radius long.
+    const float* R = pRight3;
+    const float perp[3] = { (R[1]*D[2] - R[2]*D[1]) * r,
+                            (R[2]*D[0] - R[0]*D[2]) * r,
+                            (R[0]*D[1] - R[1]*D[0]) * r };
+    auto at = [&](float f) {
+        const float q[3] = { p[0] + perp[0]*f, p[1] + perp[1]*f, p[2] + perp[2]*f };
+        return SeesSky(q, ray); };
+    float fHi = 1.0f, fLo = -1.0f, fStep = 1.0f, fResult = 1.0f;
+    bool bHi = at(fHi), bLo = at(fLo);
+    if (bHi == bLo) return bHi ? 1.0f : 0.0f;
+    while (fStep > fVar && bLo != bHi)
+    {
+        const float fMid = (fLo + fHi) * 0.5f;
+        const bool bHit = at(fMid);
+        fStep *= 0.5f;
+        if (!bHit) fResult -= fStep;
+        if (bHit == bHi) { fHi = fMid; bHi = bHit; }
+        else             { fLo = fMid; bLo = bHit; }
+    }
+    return fResult;
+}
+
+// ⚠️ d3d.ren's RULE (0x10019d64, 0x1000925f). It does not ADD the sun: the side
+// that faces it is pulled from the light of its place TOWARDS the sun's colour,
+//
+//     light = ambient + max(0, N . -dir) x amount x (sun - ambient)
+//
+// so a level's dim night sun can darken a model that stands in a bright spot.
+// The light is then doubled while `Saturate` is set (ModelSaturation 2). The
+// light in `io` is doubled already, so the sun is doubled here. Written as one more light whose colour is that
+// DIFFERENCE, which may be negative, both backends' vertex rule gives exactly
+// the line above. It goes below 0 only on a scaled model (LTWorldLightsThroughScale),
+// where both backends stop at black.
+//
+// Every other light comes after the sun and is added whole. (The fitted rule
+// folds some of this frame's dynamic lights into the ambient; pDynAmbient3 is
+// that part, left out of the difference.)
+// LT_LIGHTTRACE prints what each model got.
+void CLTWorldScene::AddSun(const LTDynamicModel& d, const float* W, const float* pDynAmbient3,
+                           bool bTrace, LTModelDraw::LTModelLighting& io) const
+{
+    if (!d.m_pSun4 || !LTSunlightEnabled()) return;
+    if (s_SunRGB[0] == 0.0f && s_SunRGB[1] == 0.0f && s_SunRGB[2] == 0.0f) return;
+
+    // ⚠️ ONCE PER OBJECT, as the original: a character that walks out of the
+    // shade keeps the amount it was first drawn with.
+    float* S = d.m_pSun4;
+    const float fEps = 0.001f + s_fSunVariance;
+    if (S[3] < 0.0f || (d.m_bSunFollows && (fabsf(d.m_Pos[0] - S[0]) > fEps || fabsf(d.m_Pos[1] - S[1]) > fEps
+                                            || fabsf(d.m_Pos[2] - S[2]) > fEps)))
+    {
+        // The original's matrix has the scale in it, this one has not.
+        const float sx = LightScaleOff() ? 1.0f : d.m_Scale[0];
+        const float right[3] = { W[0] * sx, W[4] * sx, W[8] * sx };
+        for (int k = 0; k < 3; ++k) S[k] = d.m_Pos[k];
+        S[3] = SunAmount(d.m_Pos, right, d.m_fRadius, s_SunDir, s_fSunVariance);
+        if (bTrace)
+            printf("[SUN] %s at (%.0f %.0f %.0f) radius %.1f: %.2f in the sun\n",
+                   d.sModel.c_str(), S[0], S[1], S[2], d.m_fRadius, S[3]);
+    }
+    if (S[3] <= 0.0f) return;
+
+    // All slots taken: the weakest light gives way (its ambient part stays).
+    if (io.m_nLights >= LTModelDraw::LTModelLighting::kMaxLights)
+        io.m_nLights = LTModelDraw::LTModelLighting::kMaxLights - 1;
+    const int l = io.m_nLights++;
+    for (int k = 0; k < 3; ++k)
+    {
+        const float fBase = io.m_Ambient[k] - g_ModelAdd[k] / 255.0f - pDynAmbient3[k];
+        io.m_Dir[l][k]   = s_SunDir[k];
+        io.m_Pos[l][k]   = 0.0f;
+        io.m_Color[l][k] = S[3] * (s_SunRGB[k] * g_fDynScale / 255.0f - fBase);
+    }
+    io.m_InvR2[l] = 0.0f;
+    if (bTrace)
+    {
+        printf("[SUN]   %.2f in the sun, facing it adds %.3f %.3f %.3f\n",
+               S[3], io.m_Color[l][0], io.m_Color[l][1], io.m_Color[l][2]);
+        fflush(stdout);
+    }
+}
+
+// ⚠️ THE ORIGINAL'S (d3d.ren 0x10019d64): the grid at the model's origin, then
+// at most MaxModelLights lights that reach it -- within VisRadius of their
+// radius -- the frame's dynamic ones first, then the level's StaticLights.
+// A light's DIRECTION is the model's (from its origin), its DISTANCE each
+// vertex's (LTModelLighting::m_InvR2). A cone fades from the inner colour to the
+// outer one at its edge, by the angle's cosine, and is cut off there.
+//
+// ⚠️ WHICH FOUR, when more than four StaticLights reach: the original takes them
+// in its world tree's order, which the port does not have. The strongest here.
+//
+// Everything is doubled while `Saturate` is set (ModelSaturation 2), as the
+// original does with the sum; ModelAdd is added after.
+void CLTWorldScene::ComputeModelLighting(const float* p, float fVis, LTModelDraw::LTModelLighting& out,
                                          bool bTrace) const
 {
+    float grid[3];
+    SampleLightGrid(p, grid);
+    for (int k = 0; k < 3; ++k) out.m_Ambient[k] = (grid[k] * g_fDynScale + g_ModelAdd[k]) / 255.0f;
+    out.m_nLights = 0;
+    if (bTrace)
+        printf("[MODELLIGHT] at (%.0f %.0f %.0f): grid %.1f %.1f %.1f, reach %.0f\n",
+               p[0], p[1], p[2], grid[0], grid[1], grid[2], fVis);
+
+    // v = light -> model, col 0..1.
+    auto add = [&](const float* pPos, const float* v, float d, float fRadius, const float* col, const char* pName)
+    {
+        const int l = out.m_nLights++;
+        for (int k = 0; k < 3; ++k)
+        {
+            out.m_Pos[l][k]   = pPos[k] - p[k];
+            out.m_Dir[l][k]   = d > 0.0f ? v[k] / d : 0.0f;     // exactly on it: lights nothing
+            out.m_Color[l][k] = col[k] * g_fDynScale;
+        }
+        out.m_InvR2[l] = 1.0f / (fRadius * fRadius);
+        if (bTrace)
+            printf("[MODELLIGHT]    %-18s %.0f away of %.0f, colour %.3f %.3f %.3f\n", pName, d, fRadius, col[0], col[1], col[2]);
+    };
+
+    for (size_t i = 0; i < m_FrameLights.size() && out.m_nLights < kMaxModelLights; ++i)
+    {
+        const LTDynamicLight& L = m_FrameLights[i];
+        if (L.m_Flags & FLAG_ONLYLIGHTWORLD) continue;
+        const float v[3] = { p[0] - L.m_Pos[0], p[1] - L.m_Pos[1], p[2] - L.m_Pos[2] };
+        const float d = sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+        if (d - fVis >= L.m_fRadius) continue;
+        add(L.m_Pos, v, d, L.m_fRadius, L.m_Color, "(dynamic)");
+    }
+
+    struct Near { const StaticLight* pL; float v[3], d, col[3], lum; };
+    std::vector<Near> c;
+    for (size_t i = 0; i < m_StaticLights.size(); ++i)
+    {
+        const StaticLight& L = m_StaticLights[i];
+        Near n;
+        for (int k = 0; k < 3; ++k) n.v[k] = p[k] - L.m_Pos[k];
+        const float fReach = L.m_fRadius + fVis, d2 = n.v[0]*n.v[0] + n.v[1]*n.v[1] + n.v[2]*n.v[2];
+        if (d2 >= fReach * fReach) continue;
+        n.pL = &L; n.d = sqrtf(d2);
+        float t = 0.0f;
+        if (L.m_fCone > -1.0f && L.m_fCone < 1.0f && n.d > 0.0f)
+        {
+            const float cd = (n.v[0]*L.m_Dir[0] + n.v[1]*L.m_Dir[1] + n.v[2]*L.m_Dir[2]) / n.d;
+            if (cd < L.m_fCone) continue;
+            t = (1.0f - cd) / (1.0f - L.m_fCone);
+        }
+        for (int k = 0; k < 3; ++k) n.col[k] = (L.m_Color[k] * (1.0f - t) + L.m_Outer[k] * t) / 255.0f;
+        const float f = 1.0f - d2 / (L.m_fRadius * L.m_fRadius);
+        n.lum = (n.col[0] + n.col[1] + n.col[2]) * (f > 0.0f ? f : 0.0f);
+        c.push_back(n);
+    }
+    std::stable_sort(c.begin(), c.end(), [](const Near& a, const Near& b) { return a.lum > b.lum; });
+    for (size_t i = 0; i < c.size() && out.m_nLights < kMaxModelLights; ++i)
+        add(c[i].pL->m_Pos, c[i].v, c[i].d, c[i].pL->m_fRadius, c[i].col, c[i].pL->m_sName.c_str());
+    if (bTrace)
+    {
+        if (c.size() > (size_t)kMaxModelLights) printf("[MODELLIGHT]    %zu of the level's lights reach it\n", c.size());
+        fflush(stdout);
+    }
+}
+
+// The port's own rule until 2026-12-27 -- LT_FITTEDMODELLIGHT=1.
+void CLTWorldScene::FittedModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
+                                        bool bTrace, float* pDynAmbient3) const
+{
+    for (int l = 0; l < LTModelDraw::LTModelLighting::kMaxLights; ++l) out.m_InvR2[l] = 0.0f;
+    if (pDynAmbient3) pDynAmbient3[0] = pDynAmbient3[1] = pDynAmbient3[2] = 0.0f;
     for (int k = 0; k < 3; ++k)
         out.m_Ambient[k] = (m_WorldAmbient[k] + g_ModelAdd[k]) / 255.0f;
     out.m_nLights = 0;
@@ -3827,6 +4513,7 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
         for (int k = 0; k < 3; ++k)
         {
             out.m_Ambient[k] += c[i].col[k] * fAmb;
+            if (!c[i].pL && pDynAmbient3) pDynAmbient3[k] += c[i].col[k] * fAmb;
             out.m_Dir[out.m_nLights][k]   = c[i].dir[k];
             out.m_Color[out.m_nLights][k] = c[i].col[k] * (1.0f - fAmb);
         }
@@ -3870,6 +4557,47 @@ bool CLTWorldScene::GetSpawn(float* pPos3, float* pYaw) const
 //
 // ⚠️ The scratch vectors are MEMBERS, reused every frame. Allocating 5,000
 // pairs per model per frame would hand back a slice of what the ordering wins.
+namespace
+{
+    bool NoBrushColor()
+    {
+        static const bool b = []() {
+            const bool v = (getenv("LT_NOBRUSHCOLOR") != 0);
+            if (v) { printf("[LT3D] LT_NOBRUSHCOLOR=1 -- world objects drawn without their object's colour or added light (old)\n"); fflush(stdout); }
+            return v; }();
+        return b;
+    }
+}
+
+bool CLTWorldScene::ModelTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform, float* pRGB3)
+{
+    float c[3] = { 1.0f, 1.0f, 1.0f };
+    if (!pXform || !pXform->GetModelColor(M.m_sName, c)) return false;
+    for (int k = 0; k < 3; ++k) pRGB3[k] = c[k] > 1.0f ? 1.0f : (c[k] > 0.0f ? c[k] : 0.0f);
+    return true;
+}
+
+CLTWorldScene::ModelTint::ModelTint(CLTWorldScene& s, const LTWorldModelHeader& M, const ILTWorldModelXform* pXform)
+    : m_S(s)
+{
+    s.m_bTint = BrushTinted(M, pXform, s.m_fTint);
+}
+
+bool CLTWorldScene::BrushTinted(const LTWorldModelHeader& M, const ILTWorldModelXform* pXform, float* pRGB3)
+{
+    return !NoBrushColor() && ModelTinted(M, pXform, pRGB3);
+}
+
+bool CLTWorldScene::ModelAdditive(const LTWorldModelHeader& M)
+{
+    if (NoBrushColor() || M.m_Polys.empty()) return false;
+    const unsigned int n = M.m_Polys[0].m_nSurface;
+    if (n >= M.m_Surfaces.size()) return false;
+    const unsigned int f = M.m_Surfaces[n].m_nFlags;
+    return (f & kSURF_TRANSPARENT) && (f & 0x80000u);
+}
+
+
 bool CLTWorldScene::HasBlendedSurface(const LTWorldModelHeader& M) const
 {
     for (size_t i = 0; i < M.m_Surfaces.size(); ++i)
@@ -4099,7 +4827,11 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // them from the polygon's own plane (Newell's normal: any winding,
         // any number of corners).
         const bool bEnvTex = pTex->m_pEnvMap && !bTrans && !bMirrorLive && !bMirrorFill;
-        if (bEnvTex && pSink && pSink->DeferEnvPoly(q)) continue;
+        // ⚠️ A PANNING SURFACE (LTSurfacePan) is left out for the same reason.
+        const bool bPan = LTSurfacePans(sf);
+        if ((bEnvTex || bPan) && pSink && pSink->DeferPoly(q)) continue;
+        float fPanU = 0.0f, fPanV = 0.0f;
+        if (bPan) LTSurfacePan(sf, pTex->m_Width >> pTex->m_nUVShift, pTex->m_Height >> pTex->m_nUVShift, &fPanU, &fPanV);
         const bool bEnv = bEnvTex && m_bEnvActive;
         float envN[3] = { 0.0f, 1.0f, 0.0f };
         if (bEnv)
@@ -4167,8 +4899,8 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
                 float d[3] = { pt.m_Pos[0] - sf.m_O[0],
                                pt.m_Pos[1] - sf.m_O[1],
                                pt.m_Pos[2] - sf.m_O[2] };
-                float u  = d[0]*sf.m_P[0] + d[1]*sf.m_P[1] + d[2]*sf.m_P[2];
-                float vv = d[0]*sf.m_Q[0] + d[1]*sf.m_Q[1] + d[2]*sf.m_Q[2];
+                float u  = d[0]*sf.m_P[0] + d[1]*sf.m_P[1] + d[2]*sf.m_P[2] + fPanU;
+                float vv = d[0]*sf.m_Q[0] + d[1]*sf.m_Q[1] + d[2]*sf.m_Q[2] + fPanV;
                 // ⚠️ The U sign moves WITH the mirror: flipping the axis
                 // without flipping U would mirror the text too, which tests
                 // nothing -- the whole point is a readable, oppositely-handed
@@ -4205,6 +4937,9 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
                     tri[v].m_G = pv.m_RGB[1] * ls;
                     tri[v].m_B = pv.m_RGB[2] * ls;
                 }
+                // ...times the object's colour, whichever of the three it was
+                // (mr_DrawPoly; see ModelTint).
+                if (m_bTint) { tri[v].m_R *= m_fTint[0]; tri[v].m_G *= m_fTint[1]; tri[v].m_B *= m_fTint[2]; }
             }
             if (!bOK) continue;
 
@@ -4699,6 +5434,147 @@ bool LTWorldScene_ProbeDump(const char* pBase)
     return true;
 }
 
+// ⚠️ A SCALED MODEL MOVES THE LIGHTS (d3d.ren 0x1001a310). They are brought into
+// the model's own space with Mat_InverseTransformation (ltmatrix.h:304), which
+// TRANSPOSES the matrix -- the inverse only of one without a scale, and this one
+// has the object's in it. So the scale is applied a second time instead of being
+// taken out: to a model at 2x every light is twice as far away as it is, and the
+// sun, whose direction is never made a unit vector again, counts double. Kept:
+// it is how the game's scaled props looked. LT_NOLIGHTSCALE=1 = without it.
+void LTWorldLightsThroughScale(const float* W, const float* S, LTModelDraw::LTModelLighting& io)
+{
+    if (LightScaleOff() || (S[0] == 1.0f && S[1] == 1.0f && S[2] == 1.0f)) return;
+    auto thru = [&](float* v)
+    {
+        float m[3];
+        for (int c = 0; c < 3; ++c)
+            m[c] = (W[c]*v[0] + W[4+c]*v[1] + W[8+c]*v[2]) * S[c];
+        for (int r = 0; r < 3; ++r) v[r] = W[r*4]*m[0] + W[r*4+1]*m[1] + W[r*4+2]*m[2];
+    };
+    for (int l = 0; l < io.m_nLights; ++l)
+    {
+        if (!(io.m_InvR2[l] > 0.0f)) { thru(io.m_Dir[l]); continue; }       // the sun
+        float* P = io.m_Pos[l];
+        thru(P);
+        const float n = sqrtf(P[0]*P[0] + P[1]*P[1] + P[2]*P[2]);
+        for (int k = 0; k < 3; ++k) io.m_Dir[l][k] = n > 0.0f ? -P[k] / n : 0.0f;
+    }
+}
+
+// ⚠️ ONE MODEL'S LIGHT, whoever draws it: the game-spawned ones (PrepareDynamic)
+// and the level's own props (LightProp) -- the original has one rule for both.
+// pHookCol3 / pHookAdd3 are what RunModelHook handed back. False = the caller
+// draws with the old fixed light. LT_LIGHTTRACE=<substr> prints what one model
+// received, once per distinct position bucket.
+bool CLTWorldScene::LightModel(const LTDynamicModel& d, const CLTABCModel& model, const float* World,
+                               const float* pHookCol3, const float* pHookAdd3,
+                               LTModelDraw::LTModelLighting& ML) const
+{
+    if (OldModelLight()) return false;
+    bool bTrace = false;
+    static const char* s_pLT = getenv("LT_LIGHTTRACE");
+    if (s_pLT)
+    {
+        std::string a = d.sModel, b = s_pLT;
+        for (size_t q = 0; q < a.size(); ++q) a[q] = (char)toupper((unsigned char)a[q]);
+        for (size_t q = 0; q < b.size(); ++q) b[q] = (char)toupper((unsigned char)b[q]);
+        if (a.find(b) != std::string::npos)
+        {
+            static std::set<std::string> seenL;
+            char szK[256];
+            snprintf(szK, sizeof(szK), "%s|%d|%d|%d", d.sModel.c_str(),
+                     (int)(d.m_Pos[0] / 16), (int)(d.m_Pos[1] / 16), (int)(d.m_Pos[2] / 16));
+            bTrace = seenL.insert(szK).second;
+        }
+    }
+    if (d.m_bNoLight && LTNoLightEnabled())
+    {
+        // FLAG_NOLIGHT: the object's own colour (as the hook left it),
+        // nothing from the level.
+        for (int k = 0; k < 3; ++k) ML.m_Ambient[k] = pHookCol3[k];
+        ML.m_nLights = 0;
+        return true;
+    }
+
+    float dynAmb[3] = { 0, 0, 0 };
+    if (FittedModelLight()) FittedModelLighting(d.m_Pos, ML, bTrace, dynAmb);
+    else
+    {
+        float fVis = kDefaultVisRadius;
+        CommandArgs(model.GetCommandString(), "VisRadius", 1, &fVis);
+        ComputeModelLighting(d.m_Pos, fVis, ML, bTrace);
+    }
+    AddSun(d, World, dynAmb, bTrace, ML);
+    if (!FittedModelLight()) LTWorldLightsThroughScale(World, d.m_Scale, ML);
+
+    // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
+    // min(255, light x ObjectColor/255 + LightAdd) per channel, the
+    // light being the level's (ambient + each light x N.L) -- ModelAdd
+    // is NOT in it, it is the LightAdd the hook starts from. The port
+    // folded ModelAdd into the ambient and never applied the colour to
+    // a lit model. With light L, colour c and add a:
+    //     (L_amb + SUM L_i dd) c + a = (L_amb c + a) + SUM (L_i c) dd
+    // so the ambient and each light are scaled here and the clamp
+    // after the sum stays where it is -- both backends unchanged. For
+    // a white model the hook left alone this is the old result
+    // exactly. LT_NOMODELHOOK=1 = the old rule.
+    if (!ModelHookOff())
+    {
+        for (int k = 0; k < 3; ++k)
+            ML.m_Ambient[k] = (ML.m_Ambient[k] - g_ModelAdd[k] / 255.0f) * pHookCol3[k] + pHookAdd3[k];
+        for (int l = 0; l < ML.m_nLights; ++l)
+            for (int k = 0; k < 3; ++k) ML.m_Color[l][k] *= pHookCol3[k];
+    }
+    return true;
+}
+
+// ⚠️ THE LEVEL'S OWN PROPS -- cars, furniture, lamps, trees. They were drawn
+// with a light this port made up: one fixed direction, half ambient, the same
+// in a cellar and at noon. LT_FIXEDPROPLIGHT=1 = that again (says so).
+static bool FixedPropLight()
+{
+    static const bool s_b = []() {
+        const bool b = (getenv("LT_FIXEDPROPLIGHT") != 0);
+        if (b) { printf("[MODELLIGHT] LT_FIXEDPROPLIGHT=1 -- the level's props lit by the port's own fixed light (old)\n"); fflush(stdout); }
+        return b; }();
+    return s_b;
+}
+
+static LTWorldLiveLookFn s_pfnLiveLook = 0;
+void LTWorldScene_SetLiveLookQuery(LTWorldLiveLookFn fn) { s_pfnLiveLook = fn; }
+
+// What the light depends on besides the place: the object's colour, whether it
+// takes light at all, its share of the sun, the hook's say. From the running
+// game; from the world file where no game runs (walk mode), as Prop.cpp has it.
+void CLTWorldScene::AskPropLook(size_t i, const std::string& sModel, int nBlendOp,
+                                const float* pPos3, const float* pScale3, PropLook& out) const
+{
+    out.m_bLit = !FixedPropLight();
+    out.m_bTexture = true;
+    if (!out.m_bLit) return;
+    LTDynamicModel& d = out.m_D;
+    d.sModel = sModel;
+    for (int k = 0; k < 3; ++k) { d.m_Pos[k] = pPos3[k]; d.m_Scale[k] = pScale3[k]; }
+    if (!s_pfnLiveLook || !s_pfnLiveLook((unsigned int)i, d))
+    {
+        d.m_bNoLight = (nBlendOp != 0);
+        const LTWorldObject& o = m_World.GetObjects()[i];
+        if (o.m_sType != "PropType")
+            if (const LTWorldProperty* pC = o.Find("ObjectColor"))
+                for (int k = 0; k < 3; ++k) d.m_Colour[k] = pC->m_Vec[k] / 255.0f;
+    }
+    const HookOut h = RunModelHook(d);
+    out.m_bTexture = h.bTexture;
+    for (int k = 0; k < 3; ++k) { out.m_Col[k] = h.col[k]; out.m_Add[k] = h.add[k]; }
+}
+
+const LTModelDraw::LTModelLighting* CLTWorldScene::LightProp(PropLook& l, const CLTABCModel& model,
+                                                             const float* pWorld16) const
+{
+    if (!l.m_bLit) return 0;
+    return LightModel(l.m_D, model, pWorld16, l.m_Col, l.m_Add, l.m_Light) ? &l.m_Light : 0;
+}
+
 // ⚠️ ONE GAME-SPAWNED MODEL, READY TO DRAW -- shared by BOTH backends.
 //
 // Everything pass 3b decides about a character -- which cached model, where it
@@ -4931,58 +5807,9 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     }
 
 
-    // ⚠️ THE LEVEL'S LIGHT, sampled at this object -- see
-    // BuildModelLights. LT_LIGHTTRACE=<substr> prints what one model
-    // received, once per distinct position bucket.
+    // ⚠️ THE LEVEL'S LIGHT at this object -- the props' rule too.
     LTModelDraw::LTModelLighting ML;
-    bool bML = !OldModelLight();
-    if (bML)
-    {
-        bool bTrace = false;
-        if (const char* pLT = getenv("LT_LIGHTTRACE"))
-        {
-            std::string a = d.sModel, b = pLT;
-            for (size_t q = 0; q < a.size(); ++q) a[q] = (char)toupper((unsigned char)a[q]);
-            for (size_t q = 0; q < b.size(); ++q) b[q] = (char)toupper((unsigned char)b[q]);
-            if (a.find(b) != std::string::npos)
-            {
-                static std::set<std::string> seenL;
-                char szK[256];
-                snprintf(szK, sizeof(szK), "%s|%d|%d|%d", d.sModel.c_str(),
-                         (int)(d.m_Pos[0] / 16), (int)(d.m_Pos[1] / 16), (int)(d.m_Pos[2] / 16));
-                bTrace = seenL.insert(szK).second;
-            }
-        }
-        if (d.m_bNoLight && LTNoLightEnabled())
-        {
-            // FLAG_NOLIGHT: the object's own colour (as the hook left it),
-            // nothing from the level.
-            for (int k = 0; k < 3; ++k) ML.m_Ambient[k] = hook.col[k];
-            ML.m_nLights = 0;
-        }
-        else
-        {
-            ComputeModelLighting(d.m_Pos, ML, bTrace);
-            // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
-            // min(255, light x ObjectColor/255 + LightAdd) per channel, the
-            // light being the level's (ambient + each light x N.L) -- ModelAdd
-            // is NOT in it, it is the LightAdd the hook starts from. The port
-            // folded ModelAdd into the ambient and never applied the colour to
-            // a lit model. With light L, colour c and add a:
-            //     (L_amb + SUM L_i dd) c + a = (L_amb c + a) + SUM (L_i c) dd
-            // so the ambient and each light are scaled here and the clamp
-            // after the sum stays where it is -- both backends unchanged. For
-            // a white model the hook left alone this is the old result
-            // exactly. LT_NOMODELHOOK=1 = the old rule.
-            if (!ModelHookOff())
-            {
-                for (int k = 0; k < 3; ++k)
-                    ML.m_Ambient[k] = (ML.m_Ambient[k] - g_ModelAdd[k] / 255.0f) * hook.col[k] + hook.add[k];
-                for (int l = 0; l < ML.m_nLights; ++l)
-                    for (int k = 0; k < 3; ++k) ML.m_Color[l][k] *= hook.col[k];
-            }
-        }
-    }
+    const bool bML = LightModel(d, pM->m_Model, World, hook.col, hook.add, ML);
 
     // ⚠️ LT_ANIMTRACE=<substr> -- WHICH ANIMATION AND KEYFRAME a model is
     // drawn in, every frame. A pose that is wrong in game and right in
@@ -5533,8 +6360,12 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             float LM[16];
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
+            t.m_bFog = m_FogSky.m_bOn && !D.m_bNoFog;
+            m_bTint = D.m_bTint;
+            for (int k = 0; k < 3; ++k) m_fTint[k] = D.m_fTint[k];
             DrawModel(t, pM, *D.m_pModel, D.m_Tex, st,
                       D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, sc) : 0, 0, D.m_ePass);
+            m_bTint = false;
             if (D.m_bLast) LT3D::ClearDepth(t);
         }
         t.m_bFog = false;
@@ -5596,6 +6427,9 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     // ⚠️ THE ENVIRONMENT MAPS (5el) for this pass only -- see m_bEnvActive.
     m_bEnvActive = LTEnvMapsEnabled();
     t.m_bEnvMap = m_bEnvActive;
+    t.m_nEnvOp = LTEnvMapOp();
+    t.m_nDetail = LTDetailMode();       // ...and the detail textures
+    t.m_fDetailScale = LTDetailScale();
     // ⚠️ THE DYNAMIC LIGHTS (5ey) for this pass only: world space for the
     // static world, each moving brush's own space for it.
     GatherDynLights(pDyn, pEye3);
@@ -5608,8 +6442,10 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         if (!Drawable(mdl[i], pXform)) continue;
         // ⚠️ Translucent by its OBJECT's alpha (5cf): pass 4 draws all of it.
         { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }
+        if (ModelAdditive(mdl[i])) continue;      // ...and so is added light
 
         const LTWorldModelHeader& M = mdl[i];
+        const ModelTint tint(*this, M, pXform);
         std::vector<const LT3DTexture*> tex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
             tex[k] = GetTexture(M.m_Textures[k]);
@@ -5658,6 +6494,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     }
     m_bEnvActive = false;
     t.m_bEnvMap = false;
+    t.m_nDetail = 0;
     static const bool s_bDynTrace = (getenv("LT_DYNLIGHTTRACE") != 0);
     if (s_bDynTrace && !m_FrameLights.empty())
     {
@@ -5805,7 +6642,9 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
                 if (!SphereVisibleNow(pos, r * s)) continue;
             }
 
-            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp);
+            PropLook look;
+            AskPropLook(i, sModelName, nBlendOp, pos, scale, look);
+            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp, !look.m_bTexture);
             if (!pM) continue;
 
             // ⚠️ TWO MATRICES, and the difference is the scale. `World` is the
@@ -5945,7 +6784,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
                 t, pM->m_Model, ObjMVP, World,
                 pM->m_nSkins ? pM->m_Skins : 0, pM->m_nSkins, 0, false,
                 PropPose(i, pM),
-                0, false, 0, LTPropMirrorModel(),
+                0, false, LightProp(look, pM->m_Model, World), LTPropMirrorModel(),
                 (bChromeOK && !bTranslucentPass && ObjectChrome(i)) ? &chrome : 0);   // 5en
 
             ++st.m_nObjects;
@@ -6059,12 +6898,15 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
         if (bObjAlpha && fObjAlpha <= 0.0f) continue;
         if (!bObjAlpha && !HasBlendedSurface(M)) continue;  // the overwhelming majority
+        const bool bAdd = ModelAdditive(M);
+        const ModelTint tint(*this, M, pXform);
 
         // ⚠️ The BLENDED variant of each texture -- a different cache entry
         // from the one pass 2 used. See GetTexture.
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(), (const LT3DTexture*)0);
         for (size_t k = 0; k < M.m_Textures.size(); ++k)
-            btex[k] = bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
+            btex[k] = bAdd      ? GetObjectAlphaTexture(M.m_Textures[k], 1.0f, true)
+                    : bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
                                 : GetTexture(M.m_Textures[k], true);
 
         float Local[16], ModelMVP[16];
@@ -6075,8 +6917,11 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             pUse = ModelMVP;
         }
 
+        const bool bFogWas = t.m_bFog;
+        if (bAdd) t.m_bFog = false;
         DrawModel(t, pUse, M, btex, st, BuildBackToFrontOrder(M, pEye3),
-                  0, bObjAlpha ? kPassAll : kPassBlended);
+                  0, bObjAlpha || bAdd ? kPassAll : kPassBlended);
+        t.m_bFog = bFogWas;
     }
 
     // ---- pass 5: TRANSLUCENT MODELS ------------------------------------- //

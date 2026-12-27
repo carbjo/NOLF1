@@ -46,6 +46,10 @@ void LTWindow_Present(const unsigned char* pRGBA, int nWidth, int nHeight);
 // never draws, the beachball appears, and the app looks hung.
 void LTWindow_PumpEvents();
 
+// Only the KEY events waiting, for ILTClient::ClearInput: what was typed while
+// the game was busy (a level load) is still with the system, not in our queue.
+void LTWindow_PumpKeys();
+
 // True once the user has asked to close the window.
 bool LTWindow_ShouldClose();
 // As if the close button had been pressed (the launcher's Cmd-Q; extern "C"
@@ -71,6 +75,10 @@ void LTWindow_SetTitle(const char* pTitle);
 void LTWindow_SetMouseLook(bool bOn);
 bool LTWindow_GetMouseLook();
 
+// True while the game draws a pointer of its own: the Mac's arrow is hidden
+// while it is over the window's picture.
+void LTWindow_SetOwnPointer(bool bOn);
+
 // The main screen's width / height (its full frame), or 0 when there is none.
 // Asked before the window opens: the compositor shapes the game's surface to
 // it (HANDOVER 5bq).
@@ -93,7 +101,8 @@ void LTWindow_SetContentSize(int nWidth, int nHeight);
 bool LTWindow_ScreenSize(int* pW, int* pH);
 
 // True while the window is in macOS full screen: a resolution chosen there
-// changes the game's surface, not the window.
+// changes the game's surface, not the window. The app remembers it for the next
+// start (see ltwindow.mm); LT_FULLSCREEN=1 / 0 decides it for one run.
 bool LTWindow_IsFullScreen();
 
 // ⚠️ PACED BY THE DISPLAY (HANDOVER 5ed). Waits until the window's display

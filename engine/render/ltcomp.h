@@ -74,6 +74,12 @@ bool LTComp_Active();
 // (default 2560x1664).
 bool LTComp_OutputSize(int* pW, int* pH);
 
+// The output's width / height -- false until there really is an output.
+bool LTComp_OutputShape(float* pAspect);
+
+// Did the last frame (or this one) draw the world? A menu's does not.
+bool LTComp_InGame();
+
 // The output rectangle (x, y, w, h) the in-game mapping puts a surface
 // rectangle on -- where a RenderCamera's view is drawn.
 void LTComp_SceneRect(int nSurfW, int nSurfH, const int* pSurfRect4, int* pOutRect4);

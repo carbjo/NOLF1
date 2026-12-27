@@ -86,6 +86,9 @@ public:
     bool                SetMode(const RMode* pMode);
     bool                GetMode(RMode* pMode) const;
     bool                HasMode() const { return m_bModeSet; }
+    // Before the game's update, in play: the interface's surface takes the
+    // window's shape when that has changed (E-024).
+    void                FollowOutput();
     // The game's startup is over (the host calls this after OnEngineInitialized
     // returns): a mode set from now on is the player's choice (HANDOVER 5dw).
     void                SetStartupDone() { m_bStartupDone = true; }
@@ -190,6 +193,7 @@ private:
 
     RMode               m_Mode;
     bool                m_bModeSet;
+    void                ResizeScreen(uint32 w, uint32 h);
     bool                m_bStartupDone = false;
 
     Surface*            m_pSurfaces;        // singly-linked, newest first

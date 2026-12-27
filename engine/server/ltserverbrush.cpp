@@ -14,6 +14,8 @@
 #include "ltserverobjects.h"
 #include "ltworld.h"
 #include "ltserverobj.h"
+#include "ltreplicate.h"
+#include "ltscene.h"
 #include "ltworldrender.h"
 #include "ltworldcollide.h"
 #include "lt3d.h"
@@ -66,6 +68,7 @@ namespace
     struct HitBrush
     {
         const SRec*         m_pRec;
+        unsigned int        m_nModel;       // its world model
         int                 m_nMovable;     // index into g_Brushes, or -1
         std::vector<float>  m_Tris;
         std::vector<unsigned int> m_TriPoly;    // LTWorldPolyId per triangle
@@ -87,6 +90,13 @@ namespace
     // alpha, for the visible brush objects drawn translucent by it. See
     // ILTWorldModelXform::GetModelAlpha and BrushAlphaOf. Usually empty.
     std::map<std::string, float>       g_Alpha;
+    // ...and the colour of the ones that are not white (ILTWorldModelXform::
+    // GetModelColor): coloured by the game's server (Controller: signs, signal
+    // lamps) or by its CLIENT on its own copy (the sun and moon flares).
+    struct SRGB { float c[3]; bool operator!=(const SRGB& o) const { return c[0] != o.c[0] || c[1] != o.c[1] || c[2] != o.c[2]; } };
+    std::map<std::string, SRGB>        g_Tint;
+    // ...and the ones whose object has FLAG_FOGDISABLE (IsModelUnfogged).
+    std::set<std::string>              g_Unfogged;
 
     // LT_NOBRUSHALPHA=1 -- brushes ignore their object's alpha, as before.
     bool NoBrushAlpha()
@@ -228,6 +238,20 @@ namespace
             return true;
         }
 
+        bool IsModelUnfogged(const std::string& sName) const override
+        {
+            return g_Unfogged.count(sName) != 0;
+        }
+
+        bool GetModelColor(const std::string& sName, float* pRGB3) const override
+        {
+            if (g_Tint.empty()) return false;
+            std::map<std::string, SRGB>::const_iterator it = g_Tint.find(sName);
+            if (it == g_Tint.end()) return false;
+            for (int k = 0; k < 3; ++k) pRGB3[k] = it->second.c[k];
+            return true;
+        }
+
         bool GetModelTransform(const std::string& sName, float* pOut16) const override
         {
             for (size_t i = 0; i < g_Brushes.size(); ++i)
@@ -251,11 +275,87 @@ void LTServerBrush_Reset()
     g_BrushObjects.clear();
     g_Hidden.clear();
     g_Alpha.clear();
+    g_Tint.clear();
+    g_Unfogged.clear();
     g_Dyn.clear();
     g_bDynLive = false;
     g_nMoved = 0;
     g_PrevM.clear();
     g_MovedNow.clear();
+}
+
+
+namespace
+{
+    // One brush object's geometry for rays: every polygon but sky portals.
+    void RegisterHitBrush(const LTWorldModelHeader& W, size_t nModel, const SRec* p)
+    {
+        if (g_HitIndex.count(p)) return;
+        HitBrush hb;
+        hb.m_pRec = p;
+        hb.m_nModel = (unsigned int)nModel;
+        hb.m_nMovable = -1;
+        hb.m_nConvex = -1;
+        for (size_t q = 0; q < W.m_Polys.size(); ++q)
+        {
+            const LTWorldPoly& po = W.m_Polys[q];
+            if (po.m_Verts.size() < 3 || po.m_nSurface >= W.m_Surfaces.size()) continue;
+            if (W.m_Surfaces[po.m_nSurface].m_nFlags & (1u << 4)) continue;     // SURF_SKY
+            for (size_t k = 1; k + 1 < po.m_Verts.size(); ++k)
+            {
+                const unsigned short idx[3] = { po.m_Verts[0].m_nPoint,
+                                                po.m_Verts[k].m_nPoint,
+                                                po.m_Verts[k+1].m_nPoint };
+                if (idx[0] >= W.m_Points.size() || idx[1] >= W.m_Points.size()
+                    || idx[2] >= W.m_Points.size()) continue;
+                hb.m_TriPoly.push_back(LTWorldPolyId((unsigned)nModel, (unsigned)q));
+                for (int v = 0; v < 3; ++v)
+                    for (int c = 0; c < 3; ++c)
+                        hb.m_Tris.push_back(W.m_Points[idx[v]].m_Pos[c]);
+            }
+        }
+        if (hb.m_Tris.empty()) return;
+        for (int k = 0; k < 3; ++k) { hb.m_Box[k] = 1e30f; hb.m_Box[3+k] = -1e30f; }
+        for (size_t t = 0; t + 2 < hb.m_Tris.size(); t += 3)
+            for (int k = 0; k < 3; ++k)
+            {
+                if (hb.m_Tris[t+k] < hb.m_Box[k])   hb.m_Box[k]   = hb.m_Tris[t+k];
+                if (hb.m_Tris[t+k] > hb.m_Box[3+k]) hb.m_Box[3+k] = hb.m_Tris[t+k];
+            }
+        g_HitIndex[p] = g_HitBrushes.size();
+        g_HitBrushes.push_back(hb);
+    }
+}
+
+// ⚠️ A BRUSH OBJECT IS THERE FOR RAYS FROM THE MOMENT IT IS MADE, as in the
+// original, whose world model exists before the object's first message.
+// LTServerBrush_Build runs when EVERY object has had its MID_INITIALUPDATE, so
+// a ray cast from there found no geometry, fell back to the bounding box and
+// came back without a polygon. The game asks exactly then what a breakable
+// brush is made of (CDestructibleModel::SetSurfaceType: a ray at itself, then
+// the polygon's surface): 6,061 brushes of the campaign got no material.
+// Build starts over with the complete list. LT_LATEBRUSHRAYS=1 = old (says so).
+static bool LateBrushRays()
+{
+    static const bool s_bLate = []() {
+        const bool b = (getenv("LT_LATEBRUSHRAYS") != 0);
+        if (b) { printf("[BRUSH] LT_LATEBRUSHRAYS=1 -- brushes have no geometry for rays until the whole level is made (old)\n"); fflush(stdout); }
+        return b || getenv("LT_NOBRUSH") != 0; }();
+    return s_bLate;
+}
+
+// ⚠️ THE GRID KEEPS EVERY BRUSH, made or not: it is built from the whole level
+// first, so a few hundred of those rays stop on a brush whose object comes
+// later. Leaving such brushes out until they are made was tried and is WRONG --
+// 125 characters and mines of the campaign fell through the ground they stand
+// on (M01S04's terrain is a brush object made after its guards).
+void LTServerBrush_ObjectMade(const CLTWorld& world, unsigned int nModel, const void* hRec)
+{
+    if (LateBrushRays() || !hRec || nModel >= world.GetModels().size()) return;
+    const SRec* p = (const SRec*)hRec;
+    const LTWorldModelHeader& W = world.GetModels()[nModel];
+    g_HitIndex.erase(hRec);     // a record made where a removed one was
+    if (W.m_bBodyParsed) RegisterHitBrush(W, nModel, p);
 }
 
 
@@ -342,43 +442,7 @@ void LTServerBrush_Build(const CLTWorld& world)
         if (!p) continue;
         g_BrushObjects[Upper(W.m_sName)] = W.m_sName;
 
-        // Its geometry for rays: every polygon but sky portals.
-        {
-            HitBrush hb;
-            hb.m_pRec = p;
-            hb.m_nMovable = -1;
-            hb.m_nConvex = -1;
-            for (size_t q = 0; q < W.m_Polys.size(); ++q)
-            {
-                const LTWorldPoly& po = W.m_Polys[q];
-                if (po.m_Verts.size() < 3 || po.m_nSurface >= W.m_Surfaces.size()) continue;
-                if (W.m_Surfaces[po.m_nSurface].m_nFlags & (1u << 4)) continue;     // SURF_SKY
-                for (size_t k = 1; k + 1 < po.m_Verts.size(); ++k)
-                {
-                    const unsigned short idx[3] = { po.m_Verts[0].m_nPoint,
-                                                    po.m_Verts[k].m_nPoint,
-                                                    po.m_Verts[k+1].m_nPoint };
-                    if (idx[0] >= W.m_Points.size() || idx[1] >= W.m_Points.size()
-                        || idx[2] >= W.m_Points.size()) continue;
-                    hb.m_TriPoly.push_back(LTWorldPolyId((unsigned)i, (unsigned)q));
-                    for (int v = 0; v < 3; ++v)
-                        for (int c = 0; c < 3; ++c)
-                            hb.m_Tris.push_back(W.m_Points[idx[v]].m_Pos[c]);
-                }
-            }
-            if (!hb.m_Tris.empty())
-            {
-                for (int k = 0; k < 3; ++k) { hb.m_Box[k] = 1e30f; hb.m_Box[3+k] = -1e30f; }
-                for (size_t t = 0; t + 2 < hb.m_Tris.size(); t += 3)
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        if (hb.m_Tris[t+k] < hb.m_Box[k])   hb.m_Box[k]   = hb.m_Tris[t+k];
-                        if (hb.m_Tris[t+k] > hb.m_Box[3+k]) hb.m_Box[3+k] = hb.m_Tris[t+k];
-                    }
-                g_HitIndex[p] = g_HitBrushes.size();
-                g_HitBrushes.push_back(hb);
-            }
-        }
+        RegisterHitBrush(W, i, p);
 
         // ⚠️ A BRUSH OBJECT WITHOUT FLAG_SOLID DOES NOT BLOCK. Volume brushes
         // carry SURF_SOLID on their faces (it is how the editor made them),
@@ -499,20 +563,63 @@ void LTServerBrush_Build(const CLTWorld& world)
 
 void LTServerBrush_UpdateVisibility()
 {
-    if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); return; }
+    if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); g_Tint.clear(); g_Unfogged.clear(); return; }
 
     std::set<std::string> visible;      // upper-case names of VISIBLE live objects
     std::map<std::string, float> alpha; // upper-case name -> alpha, translucent ones
+    std::map<std::string, SRGB> tint;   // world-model name -> its colour, when not white
+    std::set<std::string> unfogged;     // world-model names
     LTServerHost_LiveObjects(g_Live);
     for (size_t i = 0; i < g_Live.size(); ++i)
     {
         const SRec* p = CLTServerObjects::FromHandle(g_Live[i]);
         if (p->m_Type != OT_WORLDMODEL && p->m_Type != OT_CONTAINER) continue;
         if (!(p->m_Flags & FLAG_VISIBLE)) continue;
+
+        // ⚠️ WHAT THE CLIENT DID TO ITS COPY COUNTS TOO. Drawing is the
+        // client's: CLensFlareFX hides its world model while the camera looks
+        // away and tints it by the angle when it does not, on the client's
+        // object only. A copy the game never touched changes nothing.
+        float col[4];
+        bool bTinted = false;
+        if (void* hClient = LTReplicate_Find((void*)p))
+        {
+            unsigned int nFlags = 0;
+            if (LTScene_GetGameFlags(hClient, &nFlags) && !(nFlags & FLAG_VISIBLE)) continue;
+            bTinted = LTScene_GetGameColor(hClient, col);
+        }
         visible.insert(Upper(p->m_sName));
+        // The client's colour if the game's client set one, else the server's.
+        if (!bTinted)
+        {
+            for (int k = 0; k < 3; ++k) col[k] = p->m_Color[k] * (1.0f / 255.0f);
+            bTinted = (p->m_Color[0] & p->m_Color[1] & p->m_Color[2]) != 255;
+        }
+        if (bTinted || (p->m_Flags & FLAG_FOGDISABLE))
+        {
+            std::map<std::string, std::string>::const_iterator m = g_BrushObjects.find(Upper(p->m_sName));
+            if (m != g_BrushObjects.end() && (p->m_Flags & FLAG_FOGDISABLE)) unfogged.insert(m->second);
+            if (m != g_BrushObjects.end() && bTinted)
+            {
+                SRGB t;
+                for (int k = 0; k < 3; ++k) t.c[k] = col[k] > 1.0f ? 1.0f : (col[k] > 0.0f ? col[k] : 0.0f);
+                if (t.c[0] < 1.0f || t.c[1] < 1.0f || t.c[2] < 1.0f) tint[m->second] = t;
+            }
+        }
         float a;
         if (!NoBrushAlpha() && BrushAlphaOf(p, &a)) alpha[Upper(p->m_sName)] = a;
     }
+    static const bool bColTrace = (getenv("LT_BRUSHTRACE") != 0);
+    if (bColTrace)
+        for (std::map<std::string, SRGB>::const_iterator it = tint.begin(); it != tint.end(); ++it)
+        {
+            std::map<std::string, SRGB>::const_iterator o = g_Tint.find(it->first);
+            if (o == g_Tint.end() || o->second != it->second)
+                printf("[BRUSH] t=%.2f colour %s %.2f %.2f %.2f\n", LTServerHost_Time(), it->first.c_str(),
+                       it->second.c[0], it->second.c[1], it->second.c[2]);
+        }
+    g_Tint.swap(tint);
+    g_Unfogged.swap(unfogged);
 
     // The alpha by WORLD-MODEL name, which is what the renderers ask with.
     // LT_BRUSHTRACE=1 prints each change.
@@ -614,6 +721,7 @@ void LTServerBrush_Update()
     g_Dyn.clear();
     std::vector<void*> dynOwner;    // one per g_Dyn triangle: whose door (5dp)
     std::vector<unsigned int> dynPoly;  // ...and which of its polygons (5dq)
+    std::vector<unsigned int> dynRayPoly;   // one per dynRay triangle
     std::vector<float> dynRay;      // the same, less what rays pass through (E-008)
     g_nMoved = 0;
     g_MovedNow.clear();
@@ -685,6 +793,7 @@ void LTServerBrush_Update()
                 }
                 g_Dyn.push_back(o[0]); g_Dyn.push_back(o[1]); g_Dyn.push_back(o[2]);
             }
+            if (bRays && ((t / 3) % 3) == 0) dynRayPoly.push_back(t / 9 < b.m_TriPoly.size() ? b.m_TriPoly[t / 9] : 0u);
             if (bRays) { dynRay.push_back(o[0]); dynRay.push_back(o[1]); dynRay.push_back(o[2]); }
         }
         if (s_bRestTrace)
@@ -703,7 +812,7 @@ void LTServerBrush_Update()
     {
         LTGetWorldCollide()->SetDynamic(g_Dyn);
         LTGetWorldCollide()->SetDynamicOwners(dynOwner, dynPoly);
-        LTGetWorldCollide()->SetDynamicRay(dynRay);
+        LTGetWorldCollide()->SetDynamicRay(dynRay, dynRayPoly);
     }
     g_bDynLive = true;
 }
@@ -1085,6 +1194,33 @@ int LTServerBrush_BoxTouches(const void* hRec, const float* pMin3, const float* 
 }
 
 const ILTWorldModelXform* LTServerBrush_Xform() { return &g_Xform; }
+// The live object made from world model nModel, or null.
+void* LTServerBrush_ObjectOf(unsigned int nModel)
+{
+    for (size_t i = 0; i < g_HitBrushes.size(); ++i)
+    {
+        const HitBrush& hb = g_HitBrushes[i];
+        if (hb.m_nModel != nModel) continue;
+        // The records are only as good as the object list: one removed since
+        // has nothing standing on it.
+        const unsigned int n = LTServerHost_ObjectCount();
+        for (unsigned int k = 0; k < n; ++k)
+        {
+            void* h = LTServerHost_ObjectAt(k);
+            if (h && CLTServerObjects::FromHandle(h) == hb.m_pRec) return h;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// Did this world model belong to an object when the level was made?
+bool LTServerBrush_IsObjectModel(const std::string& sName)
+{
+    return g_BrushObjects.count(Upper(sName)) != 0;
+}
+
+
 unsigned int LTServerBrush_Count()      { return (unsigned int)g_Brushes.size(); }
 unsigned int LTServerBrush_MovedCount() { return g_nMoved; }
 

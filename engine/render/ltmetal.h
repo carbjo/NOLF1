@@ -172,6 +172,12 @@ void LTMetal_DrawTris(const float* pMVP, unsigned int nTexture,
                       float fConstAlpha = 1.0f, bool bTexAlpha = true,
                       int nBlendOp = 0);
 
+// ⚠️ THE DETAIL TEXTURE (LT3DTexture::m_pDetail) of the draws that follow,
+// until set again: its handle, the four numbers taking the base's (u, v) to its
+// own (DetailTextureScale included), and LT3DTarget::m_nDetail's mode -- 0 none,
+// 1 added signed, 2 multiplied. Only a corner with a lightmap takes it.
+void LTMetal_SetDetail(unsigned int nTexture, const float* pM4, int nMode);
+
 // ⚠️ THE WORLD'S ENVIRONMENT MAP (HANDOVER 5el; LT3DTexture::m_pEnvMap): an
 // opaque world run with a second texture at a second UV pair -- colour =
 // min(1, base + (bBaseAlpha ? base.a : 1) * env) * vertex colour, then fog,
@@ -185,12 +191,13 @@ struct LTMetalEnvVert
     float m_UV2[2];
     float m_LM[2] = { -1.0f, -1.0f };     // the lightmap (5fc), as LTMetalVert
 };
-// bChrome (5en): the model-chrome combine, lerp(env, base, base.a), instead
-// of the world's min(1, base + base.a * env).
+// nOp: 1 and 2 the world's (LT3DTarget::m_nEnvOp: added signed, multiplied; on
+// lightmapped vertices only), 0 the port's old one, 3 model chrome (5en),
+// lerp(env, base, base.a).
 void LTMetal_DrawEnvTris(const float* pMVP, unsigned int nTexture, unsigned int nEnvTexture,
                          const LTMetalEnvVert* pVerts, int nVerts,
                          bool bAlphaTest, float fAlphaRef, bool bBaseAlpha,
-                         bool bChrome = false);
+                         int nOp);
 
 // ⚠️ VERTICES THAT LIVE ON THE GPU (HANDOVER 5bu): the static world, recorded
 // once per level. A buffer is made once and drawn from every frame; the draw
@@ -262,6 +269,8 @@ struct LTMetalSkinDraw
     float m_Ambient[3];
     float m_Dir[8][3];
     float m_Color[8][3];
+    float m_Pos[8][3];          // LTModelLighting's m_Pos and m_InvR2
+    float m_InvR2[8];
 };
 void LTMetal_DrawSkinned(const float* pMVP, unsigned int nTexture, unsigned int nMesh,
                          int nFirstCorner, int nCorners, const LTMetalSkinDraw& sd,

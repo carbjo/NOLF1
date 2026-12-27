@@ -233,6 +233,15 @@ struct LT3DTarget
     // world pass alone, so nothing else that draws a world texture (sprites,
     // poly grids, the menu) can pick up an env term at coordinates it never set.
     bool            m_bEnvMap;
+    // How: 1 added signed (DetailTextureAdd 1), 2 multiplied, 0 the port's old
+    // base + base.a * env. See LT3DTexture::m_pEnvMap.
+    int             m_nEnvOp;
+
+    // ⚠️ THE WORLD PASS'S DETAIL TEXTURES (LT3DTexture::m_pDetail): 0 none,
+    // 1 added signed (DetailTextureAdd 1), 2 multiplied; and the console's
+    // DetailTextureScale. Set by the world pass alone.
+    int             m_nDetail;
+    float           m_fDetailScale;
 
     // ⚠️ MODEL CHROME (HANDOVER 5en): when set, every texel is
     // lerp(chrome, texel, texel.a) -- the original drew the chrome first and
@@ -261,7 +270,8 @@ struct LT3DTarget
           m_bAffineColour(false), m_bBilinear(false), m_nMaxAniso(1),
           m_bTrilinear(false), m_pProbeID(0), m_pProbeTex(0), m_pProbeUV(0),
           m_pProbeMip(0), m_bFog(false), m_fFogNear(0.0f), m_fFogFar(1.0f),
-          m_fFogKX(0.0f), m_fFogKY(0.0f), m_fFarW(0.0f), m_bEnvMap(false),
+          m_fFogKX(0.0f), m_fFogKY(0.0f), m_fFarW(0.0f), m_bEnvMap(false), m_nEnvOp(1),
+          m_nDetail(0), m_fDetailScale(1.0f),
           m_pChrome(0), m_pDynLights(0), m_pLightMap(0), m_fLightMapScale(1.0f)
     { m_FogRGB[0] = m_FogRGB[1] = m_FogRGB[2] = 0.0f; }
 };
@@ -368,7 +378,8 @@ struct LT3DTexture
     //   which is why the two world/menu paths are both wired rather than one.
     float                   m_fAlphaRef;
 
-    // ⚠️ EVERY TEXEL IS BELOW m_fAlphaRef -- the texture shows nothing at all.
+    // ⚠️ THE TEXTURE SHOWS NOTHING AT ALL -- no texel's alpha is above 15/255.
+    //   (Not "below m_fAlphaRef": faint glass is, and it is drawn.)
     //
     //   Alpha-testing such a texture erases whatever it is on, so the guard in
     //   ltworldrender refuses to test it and it draws OPAQUE instead. For a
@@ -489,14 +500,37 @@ struct LT3DTexture
     // ⚠️ THE ORIGINAL'S WORLD ENVIRONMENT MAP (HANDOVER 5el) -- a texture whose
     // DTX command string says `EnvMap <dtx>`. d3d.ren draws such a surface
     // with the env map on stage 0 (reflection coordinates, m_U2/m_V2) and
-    // this texture on stage 1 as D3DTOP_MODULATEALPHA_ADDCOLOR(TEXTURE,
-    // CURRENT): colour = min(1, base.rgb + base.a * env.rgb), and the light
-    // multiplies that. The base's ALPHA is the reflectivity -- the gloss
-    // masks in M04S02's shiny metal are 0/255 in it. m_bEnvBaseAlpha false =
-    // the texture uploads without an alpha channel, which D3D reads as 1.
-    // Null when the texture has none or EnvMapWorld is off.
+    // this texture on stage 1 as D3DTOP_ADDSIGNED (0x10011450, link type 1;
+    // MODULATE when DetailTextureAdd is 0): colour = base + env - 0.5, clamped,
+    // and the light multiplies that. A mid-grey env map changes nothing, its
+    // dark parts darken. The base's alpha plays no part.
+    //
+    // ⚠️ THE PORT HAD THE OTHER KIND'S RULE. MODULATEALPHA_ADDCOLOR belongs to
+    // link type 2, `EnvMapAlpha`, which one shipped texture asks for and the
+    // port does not draw. Used here it only ever added light: the walls of
+    // T01S02's corridors went plain white. LT_OLDENVBLEND=1 = that again.
+    // Null when the texture has none. m_bEnvBaseAlpha (its alpha channel is
+    // real, else it reads 1) serves the old rule and MODEL CHROME.
     const LT3DTexture*      m_pEnvMap;
     bool                    m_bEnvBaseAlpha;
+
+    // ⚠️ THE ORIGINAL'S DETAIL TEXTURE -- a texture whose DTX command string
+    // says `DetailTex <dtx>`, as four in five of the levels' surfaces do. A
+    // small grey grain, repeated several times over each repeat of the base,
+    // that keeps a wall from going to a blur up close. d3d.ren puts it on
+    // stage 1 as D3DTOP_ADDSIGNED (DetailTextureAdd 1): colour = base + detail
+    // - 0.5, and the light multiplies that; the alpha stays the base's.
+    // m_DetailM takes the base's (u, v) to the detail's: the DTX's own detail
+    // scale and angle and the two textures' sizes, everything but the console's
+    // DetailTextureScale.
+    //     s = m[0] u + m[1] v,   t = m[2] u + m[3] v
+    // ⚠️ LIGHTMAPPED POLYGONS ONLY, as the original: its vertex-lit and
+    // see-through polygons draw the base alone (d3d.ren's see-through pass
+    // does switch the stage on, but never writes its coordinates -- a bug, not
+    // a look to copy). Exclusive with m_pEnvMap: DetailTex wins when a texture
+    // names both.
+    const LT3DTexture*      m_pDetail;
+    float                   m_DetailM[4];
 
     // ⚠️ A CONSTRUCTOR, not an aggregate. Every existing caller builds one of
     // these by assigning the four fields above and nothing else; leaving
@@ -510,8 +544,9 @@ struct LT3DTexture
           m_nMips(0), m_nUVShift(0),
           m_pScreenRGBA(0), m_nScreenW(0), m_nScreenH(0),
           m_nMirrorPlane(-1), m_pMirrorFallback(0), m_nMirrorSlot(-1),
-          m_pEnvMap(0), m_bEnvBaseAlpha(false)
+          m_pEnvMap(0), m_bEnvBaseAlpha(false), m_pDetail(0)
     {
+        for (int i = 0; i < 4; ++i) m_DetailM[i] = 0.0f;
         for (int i = 0; i < kMaxMips; ++i)
         {
             m_pMipRGBA[i] = 0;

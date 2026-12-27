@@ -55,6 +55,45 @@ namespace
     int          g_nHead = 0;
     int          g_nTail = 0;
 
+    // What the player's hands are doing: written as events ARRIVE, not as the
+    // game gets them, so it is right even for an event that is later dropped.
+    // By VK code, by mouse button, and by command (the iOS app's on-screen
+    // controls). LTInput_Clear reads it.
+    bool g_bKeyDown[256] = { false };
+    bool g_bBtnDown[8]   = { false };
+    bool g_bCmdDown[256] = { false };
+
+    // The key-down LTInput_Pump is delivering right now, if any.
+    bool g_bInKeyDown = false;
+
+    void NoteDevice(const LTInputEvent& ev)
+    {
+        switch (ev.m_Kind)
+        {
+            case LTInputEvent::kKeyDown:
+            case LTInputEvent::kKeyUp:
+                if (ev.m_Code >= 0 && ev.m_Code < 256)
+                    g_bKeyDown[ev.m_Code] = (ev.m_Kind == LTInputEvent::kKeyDown);
+                break;
+            case LTInputEvent::kMouseDown:
+            case LTInputEvent::kMouseUp:
+                if (ev.m_Button >= 0 && ev.m_Button < 8)
+                    g_bBtnDown[ev.m_Button] = (ev.m_Kind == LTInputEvent::kMouseDown);
+                break;
+            case LTInputEvent::kCommand:
+                if (ev.m_Code >= 0 && ev.m_Code < 256)
+                    g_bCmdDown[ev.m_Code] = (ev.m_Button != 0);
+                break;
+            case LTInputEvent::kFocusLost:
+                memset(g_bKeyDown, 0, sizeof(g_bKeyDown));
+                memset(g_bBtnDown, 0, sizeof(g_bBtnDown));
+                memset(g_bCmdDown, 0, sizeof(g_bCmdDown));
+                break;
+            default:
+                break;
+        }
+    }
+
     unsigned g_nDelivered = 0;
     unsigned g_nDropped   = 0;
     unsigned g_nUnmapped  = 0;
@@ -90,6 +129,8 @@ bool LTInput_ProcIsHostDefault(void* p)  { return p && p == g_pHostDefaultProc; 
 
 void LTInput_Push(const LTInputEvent& ev)
 {
+    NoteDevice(ev);      // before the full-queue test: a dropped release still happened
+
     int nNext = (g_nTail + 1) % kQueueSize;
     if (nNext == g_nHead) { ++g_nDropped; return; }
 
@@ -129,7 +170,7 @@ void LTInput_Pump(IClientShell* pShell)
         // event. The game polls once a frame and several moves can arrive
         // between polls; keeping only the last would throw away most of a
         // fast flick.
-        if (ev.m_Kind == LTInputEvent::kMouseMove)
+        if (ev.m_Kind == LTInputEvent::kMouseMove && !ev.m_bCleared)
         {
             g_AxisDX += (float)ev.m_DX;
             g_AxisDY += (float)ev.m_DY;
@@ -145,7 +186,9 @@ void LTInput_Pump(IClientShell* pShell)
                 // is HELD. Routing movement through the queue would make the
                 // player step once per press.
                 LTBind_OnKey(ev.m_Code, true);
+                g_bInKeyDown = true;
                 if (pShell) pShell->OnKeyDown(ev.m_Code, ev.m_Repeat);
+                g_bInKeyDown = false;
                 break;
 
             case LTInputEvent::kKeyUp:
@@ -191,7 +234,7 @@ void LTInput_Pump(IClientShell* pShell)
                 // GAME (firing). Sending a mouse button to only the proc is
                 // what left the player unable to shoot -- see
                 // LTBind_OnMouseButton.
-                LTBind_OnMouseButton(ev.m_Button, true);
+                if (!ev.m_bCleared) LTBind_OnMouseButton(ev.m_Button, true);
                 if (pProc)
                     pProc((HWND)1,
                           ev.m_Button == 2 ? WM_MBUTTONDOWN :
@@ -200,7 +243,7 @@ void LTInput_Pump(IClientShell* pShell)
                 break;
 
             case LTInputEvent::kMouseUp:
-                LTBind_OnMouseButton(ev.m_Button, false);
+                if (!ev.m_bCleared) LTBind_OnMouseButton(ev.m_Button, false);
                 if (pProc)
                     pProc((HWND)1,
                           ev.m_Button == 2 ? WM_MBUTTONUP :
@@ -782,6 +825,91 @@ void LTCommand_Clear()
     // this used to do -- leaves CGameClientShell believing STRAFE is still
     // held, and it stays held until the key is pressed and released again.
     for (int i = 0; i < kMaxCommands; ++i) LTCommand_Set(i, false);
+}
+
+// ⚠️ ILTClient::ClearInput -- AND IT DOES NOT RELEASE HELD KEYS, whatever the
+// name says. The original (CClientMgr::ClearInput, 0x00410900) empties its key
+// queues, throws away the WM_KEYDOWN/WM_KEYUP still waiting in Windows' queue,
+// and calls the input table's ReadInput (0x00437bc0), which sets the device up
+// again -- its buffered events go -- and reads GetDeviceState: what is DOWN NOW.
+// So a player holding W through the end of a cutscene keeps walking, and a key
+// hit during a level load does nothing in the level. LTCommand_Clear here
+// instead would stop the walk until W is pressed again.
+//
+// It was a stub: Esc pressed with the Space that skips a cutscene, or while a
+// level loaded, opened the menu afterwards.
+void LTInput_Clear()
+{
+    static const bool s_bOld = []() {
+        const bool b = (getenv("LT_NOCLEARINPUT") != 0);
+        if (b) { printf("[LTCMD] LT_NOCLEARINPUT=1 -- ClearInput ignored, waiting keys reach what comes next (old)\n"); fflush(stdout); }
+        return b; }();
+    if (s_bOld) return;
+
+    // ---- what is waiting ---------------------------------------------------
+    // Keys, the text they would type, and wheel notches go (and a focus loss:
+    // what is held below already knows). A mouse event
+    // stays for the menus (WM_LBUTTONDOWN and its kind are not drained there)
+    // but no longer reaches the controls. The character of the key being
+    // delivered right now stays too: Windows posts it before the game sees
+    // the key.
+    int nDropped = 0;
+    int nOut = g_nHead;
+    for (int i = g_nHead; i != g_nTail; i = (i + 1) % kQueueSize)
+    {
+        LTInputEvent ev = g_Queue[i];
+        const bool bOwnChar = g_bInKeyDown && i == g_nHead && ev.m_Kind == LTInputEvent::kChar;
+        if (ev.m_Kind == LTInputEvent::kKeyDown || ev.m_Kind == LTInputEvent::kKeyUp ||
+            ev.m_Kind == LTInputEvent::kWheel   || ev.m_Kind == LTInputEvent::kFocusLost ||
+            ev.m_Kind == LTInputEvent::kCommand ||
+            (ev.m_Kind == LTInputEvent::kChar && !bOwnChar))
+        {
+            ++nDropped;
+            if (g_pObserver) g_pObserver(ev);       // it tracks held keys
+            continue;
+        }
+        ev.m_bCleared = 1;
+        g_Queue[nOut] = ev;
+        nOut = (nOut + 1) % kQueueSize;
+    }
+    g_nTail = nOut;
+    g_AxisDX = g_AxisDY = 0.0f;
+    LTBind_DropPulses();
+
+    // ---- what is held ------------------------------------------------------
+    bool bOn[kMaxCommands] = { false };
+    for (int vk = 0; vk < 256; ++vk)
+    {
+        const int c = g_bKeyDown[vk] ? LTBind_CommandForVK(vk) : -1;
+        if (c >= 0 && c < kMaxCommands) bOn[c] = true;
+    }
+    for (int b = 0; b < 8; ++b)
+    {
+        const int c = g_bBtnDown[b] ? LTBind_CommandForMouseButton(b) : -1;
+        if (c >= 0 && c < kMaxCommands) bOn[c] = true;
+    }
+    for (int i = 0; i < kMaxCommands; ++i)          // a finger on the iOS stick, Run left on
+        if (g_bCmdDown[i]) bOn[i] = true;
+    if (g_bHoldOn)                                  // LT_HOLD_COMMANDS is a hand too
+        for (int i = 0; i < g_nHoldCmds; ++i)
+            if (g_HoldCmds[i] >= 0 && g_HoldCmds[i] < kMaxCommands) bOn[g_HoldCmds[i]] = true;
+
+    // ⚠️ Transitions the game has not been told yet go as well (a tap that is
+    // already over never happened), so each command is compared with what the
+    // game was last TOLD: its state before the first one still waiting.
+    bool bTold[kMaxCommands];
+    memcpy(bTold, g_CmdOn, sizeof(bTold));
+    for (int i = g_nEdges - 1; i >= 0; --i) bTold[g_Edges[i].m_nCommand] = !g_Edges[i].m_bOn;
+    g_nEdges = 0;
+    memcpy(g_CmdOn, bTold, sizeof(g_CmdOn));
+    int nHeld = 0;
+    for (int i = 0; i < kMaxCommands; ++i) { nHeld += bOn[i] ? 1 : 0; LTCommand_Set(i, bOn[i]); }
+
+    if (getenv("LT_CMDTRACE"))
+    {
+        printf("[LTCMD] input cleared: %d waiting event(s) dropped, %d command(s) still held\n", nDropped, nHeld);
+        fflush(stdout);
+    }
 }
 
 unsigned LTCommand_Asked() { return g_nCmdAsked; }

@@ -901,6 +901,49 @@ int main()
         check(past.Lit() == 0, "FarZ nearer than the whole quad: nothing draws");
     }
 
+    // ================= the detail texture ============================= //
+    printf("\n--- detail texture ---\n");
+    {
+        // One flat base (100, 200, 10; alpha 77) and a detail of two halves,
+        // 178 and 78: base + detail - 0.5, clamped, times the lightmap.
+        unsigned char base[4] = { 100, 200, 10, 77 }, lm[4] = { 128, 128, 128, 255 };
+        unsigned char det[8] = { 178, 178, 178, 0, 78, 78, 78, 0 };
+        LT3DTexture B, D, L;
+        B.m_pRGBA = base; B.m_Width = B.m_Height = 1;
+        D.m_pRGBA = det;  D.m_Width = 2; D.m_Height = 1;
+        L.m_pRGBA = lm;   L.m_Width = L.m_Height = 1;
+        B.m_pDetail = &D; B.m_DetailM[0] = 2.0f; B.m_DetailM[3] = 1.0f;
+
+        // 60 wide: the pixel centres below then fall on the detail's texel centres.
+        const int W = 60, H = 8;
+        auto draw = [&](Buf& b, int nMode, float fScale, bool bLM)
+        {
+            b.t.m_pLightMap = &L; b.t.m_fLightMapScale = 255.0f / 128.0f;
+            b.t.m_nDetail = nMode; b.t.m_fDetailScale = fScale;
+            LT3DVert v[4] = { V(-1,-1,0,1, 0,0), V(1,-1,0,1, 1,0), V(1,1,0,1, 1,1), V(-1,1,0,1, 0,1) };
+            for (int i = 0; i < 4; ++i) if (bLM) v[i].m_LU = v[i].m_LV = 0.5f;
+            LT3D::DrawTriangle(b.t, &B, v[0], v[1], v[2], false);
+            LT3D::DrawTriangle(b.t, &B, v[0], v[2], v[3], false);
+        };
+        auto is = [](const unsigned char* p, int r, int g, int bl) {
+            return abs(p[0] - r) <= 1 && abs(p[1] - g) <= 1 && abs(p[2] - bl) <= 1; };
+        // Texel centres of the detail: u = 1/8 and 3/8 of the quad at two repeats.
+        const int x0 = W / 8, x1 = W * 3 / 8, y = H / 2;
+        Buf add(W, H, false), off(W, H, false), mul(W, H, false), nolm(W, H, false), one(W, H, false);
+        draw(add, 1, 1.0f, true); draw(off, 0, 1.0f, true); draw(mul, 2, 1.0f, true);
+        draw(nolm, 1, 1.0f, false); draw(one, 1, 0.5f, true);
+        const unsigned char* a0 = add.At(x0, y); const unsigned char* a1 = add.At(x1, y);
+        printf("        added: %d,%d,%d and %d,%d,%d\n", a0[0], a0[1], a0[2], a1[0], a1[1], a1[2]);
+        check(is(a0, 150, 250, 60) || is(a0, 151, 251, 61), "added signed: base + detail - 0.5");
+        check(is(a1, 50, 150, 0) || is(a1, 51, 151, 0), "and clamped at 0 where that goes below");
+        check(is(off.At(x0, y), 100, 200, 10), "CONTROL: off, the base alone");
+        check(is(mul.At(x0, y), 70, 140, 7), "DetailTextureAdd 0: base times detail");
+        check(is(nolm.At(x0, y), 100, 200, 10), "a polygon without a lightmap takes none");
+        // At half the scale the detail repeats once: 3/4 across is its second texel.
+        check(is(one.At(W * 3 / 4, y), 50, 150, 0) || is(one.At(W * 3 / 4, y), 51, 151, 0),
+              "DetailTextureScale scales its coordinates");
+    }
+
     printf("\n--- determinism ---\n");
     {
         // ⚠️ The whole reason this is software: the frame contract gates at

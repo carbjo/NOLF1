@@ -88,6 +88,10 @@ struct LTInputEvent
     int m_Button;       // 0 = left, 1 = right
     int m_Code;         // keys: DIK scan code.  kChar: the character
     int m_Repeat;
+
+    // Set by LTInput_Clear on a mouse event still waiting: the menus get it,
+    // the controls do not. Zero when pushed.
+    int m_bCleared;
 };
 
 // Called by the window layer. Drops events when full rather than blocking --
@@ -98,6 +102,11 @@ void LTInput_Push(const LTInputEvent& ev);
 // Turns the view by this many mouse counts, fractions included: a finger moves
 // in fractions of what a mouse calls one. The engine's thread only.
 void LTInput_AddLook(float fDX, float fDY);
+
+// ILTClient::ClearInput. Keys still waiting are thrown away, and the commands
+// become what is PHYSICALLY held -- it does not let go of held keys. See the
+// .cpp. LT_NOCLEARINPUT=1 = the old stub (says so).
+void LTInput_Clear();
 
 // ⚠️ An OBSERVER, not a filter. Set it and every event is shown to the callback
 // as well as being delivered normally; leave it null -- the default -- and the

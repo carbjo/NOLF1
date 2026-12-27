@@ -71,6 +71,10 @@ run_test strings \
     "$R/engine/kernel/io/ltfilestream.cpp" \
     "$R/engine/kernel/record/ltrecord.cpp"
 
+run_test clock \
+    "$HERE/enginetest_clock.cpp" \
+    "$R/engine/compat/windows_compat.c"
+
 run_test pcx \
     "$HERE/enginetest_pcx.cpp" \
     "$R/engine/kernel/tex/ltpcx.cpp" \

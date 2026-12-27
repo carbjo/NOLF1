@@ -381,8 +381,27 @@ LTRESULT CLTSoundMgr::ResumeSounds() { m_Mixer.SetPaused(false); return LT_OK; }
 
 LTRESULT CLTSoundMgr::SetSoundPosition(HLTSOUND hSound, LTVector* pPos)
 {
-    if (!pPos) return LT_INVALIDPARAMS;
-    m_Mixer.SetVoicePosition((unsigned int)(uintptr_t)hSound, (const float*)pPos);
+    // As CSoundMgr::SetSoundPosition: a handle that is no longer playing is an
+    // error, no position is not.
+    if (!hSound) return LT_INVALIDPARAMS;
+    const unsigned int nVoice = (unsigned int)(uintptr_t)hSound;
+    if (m_Mixer.IsDone(nVoice)) return LT_ERROR;
+    if (SndTracing() && pPos)
+    {
+        // Said each 200 units, not each frame.
+        static std::map<unsigned int, LTVector> s_Said;
+        LTVector v;
+        if (!s_Said.count(nVoice) && m_Mixer.GetVoicePosition(nVoice, (float*)&v)) s_Said[nVoice] = v;
+        if (s_Said.count(nVoice) && (*pPos - s_Said[nVoice]).Mag() > 200.0f)
+        {
+            s_Said[nVoice] = *pPos;
+            printf("[SOUND] moved %-27s to (%.0f %.0f %.0f), %.0f units from the listener\n",
+                   g_VoiceName.count(nVoice) ? g_VoiceName[nVoice].c_str() : "?", pPos->x, pPos->y, pPos->z,
+                   (*pPos - LTVector(m_ListenerPos[0], m_ListenerPos[1], m_ListenerPos[2])).Mag());
+            fflush(stdout);
+        }
+    }
+    if (pPos) m_Mixer.SetVoicePosition(nVoice, (const float*)pPos);
     return LT_OK;
 }
 

@@ -15,11 +15,17 @@
 #include "ltnullcursor.h"
 #include "ltrecord.h"
 #include "ltwindow.h"
+#include "ltconsole.h"
 #include "ltstub.h"
+#if TARGET_OS_IPHONE
+#include "ltinput.h"
+#include "ltwindow_ios.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 
 // ⚠️ Win32's IS_INTRESOURCE, reproduced because the compat header does not
@@ -98,27 +104,66 @@ LTRESULT CLTNullCursor::SetCursorMode(CursorMode cMode)
     m_Mode = cMode;
     LTRecord_Event("cursor", "mode %d", (int)cMode);
 
-    // ⚠️ THE GAME IS TELLING US WHETHER IT NEEDS A POINTER, and that is exactly
-    // the question mouse look has to answer.
-    //
-    // CM_None means "I am flying the camera" -- capture the pointer and feed
-    // the deltas to look. CM_Hardware means a menu, a folder, or the DIALOGUE
-    // WINDOW is up and the player has to be able to CLICK it
-    // (CInterfaceMgr::OnLButtonDown routes a click to m_MainWnd, which is how
-    // a subtitle window is dismissed and how a cutscene advances).
-    //
-    // ⚠️ CAPTURING UNCONDITIONALLY IN GAME MODE -- which is what this port did
-    // for one build -- hides the pointer over the dialogue window and makes the
-    // cutscene impossible to advance. Driving capture from the game's own
-    // request means the two can never disagree.
-    //
-    // ⚠️ NOT ON iOS: with the software cursor the game says CM_None in menus as
-    // well. The Mac can live with that (the menu's own cursor runs on deltas);
-    // the touch controls cannot, so the host reads "CursorCenter" instead.
-#if !TARGET_OS_IPHONE
-    LTWindow_SetMouseLook(cMode == CM_None);
-#endif
+    UpdateMouseLook();
     return LT_OK;
+}
+
+// ⚠️ THE GAME TELLS US WHETHER IT NEEDS A POINTER, and that is exactly the
+// question mouse look has to answer: fly the camera -> capture the mouse and
+// feed its motion to the look; a menu, a folder or the DIALOGUE WINDOW -> the
+// player has to be able to CLICK it (CInterfaceMgr::OnLButtonDown routes a
+// click to m_MainWnd, which is how a subtitle window is dismissed and how a
+// cutscene advances). Capturing whenever a level runs hid the pointer over the
+// dialogue window and left the cutscene impossible to advance.
+//
+// ⚠️ IT SAYS SO WITH THE CONSOLE VARIABLE CursorCenter, NOT WITH THE CURSOR
+// MODE. CInterfaceMgr::UseCursor writes CursorCenter 0 / 1 every time (1: the
+// original engine puts the pointer back in the middle of the window, so only
+// its motion counts), but CM_Hardware only with "HardwareCursor 1". With 0, the
+// shipped setting, the game draws the pointer itself and the mode stays CM_None
+// in the menus too. Going by the mode kept the mouse captured there: Esc in a
+// level, and the pointer stood still.
+// LT_CURSORBYMODE=1 = by the mode (old; says so).
+void CLTNullCursor::UpdateMouseLook()
+{
+    static const bool s_bOld = []() {
+        const bool b = (getenv("LT_CURSORBYMODE") != 0);
+        if (b) { printf("[CURSOR] LT_CURSORBYMODE=1 -- the mouse stays captured in the pause menu (old)\n"); fflush(stdout); }
+        return b; }();
+
+    bool bLook = (m_Mode == CM_None);
+    if (!s_bOld)
+    {
+        CLTConsole* pCon = LTGetConsole();
+        // Before the game has said anything there is nothing to look around in.
+        const LTConsoleVar* pVar = pCon->Find("CursorCenter");
+        bLook = pVar && pCon->GetFloat(pVar) != 0.0f;
+    }
+#if TARGET_OS_IPHONE
+    // With the controls off (the loading and "mission failed" screens) a tap is
+    // a click, which ends them.
+    bLook = bLook && (LTCommand_GetInputState() || LTWindow_GetCinematic());
+#endif
+    if (bLook != LTWindow_GetMouseLook() && getenv("LT_LOOKTRACE"))
+    {
+        printf("[LOOK] the game wants %s\n", bLook ? "the mouse's motion" : "a pointer");
+        fflush(stdout);
+    }
+
+    // With CM_None and a pointer wanted, the game draws one (UpdateCursor), so
+    // the Mac's arrow would be a second. LT_TWOCURSORS=1 = both (old; says so).
+    static const bool s_bTwo = []() {
+        const bool b = (getenv("LT_TWOCURSORS") != 0);
+        if (b) { printf("[CURSOR] LT_TWOCURSORS=1 -- the Mac's arrow stays over the game's pointer (old)\n"); fflush(stdout); }
+        return b; }();
+    const bool bOwn = !s_bTwo && !s_bOld && !bLook && m_Mode == CM_None &&
+                      LTGetConsole()->Find("CursorCenter") != 0;
+
+    // The arrow is hidden before the capture lets go of it, and the other way
+    // round, so it does not flash up between the two.
+    if (!bLook) LTWindow_SetOwnPointer(bOwn);
+    LTWindow_SetMouseLook(bLook);
+    if (bLook) LTWindow_SetOwnPointer(false);
 }
 
 LTRESULT CLTNullCursor::GetCursorMode(CursorMode& cMode)

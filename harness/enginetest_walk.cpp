@@ -229,6 +229,283 @@ int main(int argc, char** argv)
 
     // ================= props that ride on doors ====================== //
     // ================= front-to-back ordering ======================== //
+    printf("\n--- the sun on models ---\n");
+    {
+        float d[3], c[3];
+        LTWorldGetSun(d, c);
+        check(fabsf(d[0]) < 1e-6f && fabsf(d[1] + 0.894427f) < 1e-5f && fabsf(d[2] + 0.447214f) < 1e-5f
+              && c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f,
+              "before anyone sets one: the original's direction (0,-2,-1), and no colour");
+        const float z[3] = { 0, 0, 0 }, two[3] = { 0, 0, 2 };
+        LTWorldSetSunDir(two); LTWorldGetSun(d, 0);
+        check(d[0] == 0.0f && d[1] == 0.0f && d[2] == 1.0f, "a direction is made unit length");
+        LTWorldSetSunDir(z); LTWorldGetSun(d, 0);
+        check(d[0] == 1.0f && d[1] == 0.0f && d[2] == 0.0f,
+              "a zero direction (time of day off) becomes (1,0,0), as in the original");
+
+        // M01S01's own sun, from its StaticSunLight's forward.
+        const float sun[3] = { -0.4774f, -0.7193f, -0.5049f };
+
+        // ⚠️ AGAINST A SECOND WAY OF ASKING: every triangle of every polygon,
+        // crossed one by one, instead of SeesSky's plane and edges.
+        const LTWorldModelHeader* pMain = 0;
+        for (size_t m = 0; m < scene.GetWorld().GetModels().size(); ++m)
+            if (LTIsMainWorldBSP(scene.GetWorld().GetModels()[m])) pMain = &scene.GetWorld().GetModels()[m];
+        int nSky = 0, nNot = 0, nWrong = 0;
+        const std::vector<LTWorldObject>& ob = scene.GetWorld().GetObjects();
+        for (size_t i = 0; pMain && i < ob.size() && nSky + nNot < 300; i += 7)
+        {
+            float p[3];
+            if (!ob[i].GetPos(p)) continue;
+            p[1] += 13.0f;
+            const float ray[3] = { -sun[0] * 60000.0f, -sun[1] * 60000.0f, -sun[2] * 60000.0f };
+            float best = 1.0f; bool bSky = false;
+            for (size_t q = 0; q < pMain->m_Polys.size(); ++q)
+            {
+                const LTWorldPoly& po = pMain->m_Polys[q];
+                const unsigned nF = pMain->m_Surfaces[po.m_nSurface].m_nFlags;
+                if (!(nF & 1u)) continue;
+                for (size_t v = 2; v < po.m_Verts.size(); ++v)
+                {
+                    const float* A = pMain->m_Points[po.m_Verts[0].m_nPoint].m_Pos;
+                    const float* B = pMain->m_Points[po.m_Verts[v-1].m_nPoint].m_Pos;
+                    const float* C = pMain->m_Points[po.m_Verts[v].m_nPoint].m_Pos;
+                    double e1[3], e2[3], h[3], s0[3], qq[3];
+                    for (int k = 0; k < 3; ++k) { e1[k] = B[k]-A[k]; e2[k] = C[k]-A[k]; s0[k] = p[k]-A[k]; }
+                    h[0] = ray[1]*e2[2]-ray[2]*e2[1]; h[1] = ray[2]*e2[0]-ray[0]*e2[2]; h[2] = ray[0]*e2[1]-ray[1]*e2[0];
+                    const double a = e1[0]*h[0]+e1[1]*h[1]+e1[2]*h[2];
+                    if (!(a > 1e-9)) continue;                  // from behind, or along it
+                    const double u = (s0[0]*h[0]+s0[1]*h[1]+s0[2]*h[2]) / a;
+                    qq[0] = s0[1]*e1[2]-s0[2]*e1[1]; qq[1] = s0[2]*e1[0]-s0[0]*e1[2]; qq[2] = s0[0]*e1[1]-s0[1]*e1[0];
+                    const double w = (ray[0]*qq[0]+ray[1]*qq[1]+ray[2]*qq[2]) / a;
+                    const double t = (e2[0]*qq[0]+e2[1]*qq[1]+e2[2]*qq[2]) / a;
+                    if (u < 0 || w < 0 || u + w > 1 || t <= 0 || t >= best) continue;
+                    best = (float)t; bSky = (nF & 16u) != 0;
+                }
+            }
+            const bool bGot = scene.SeesSky(p, ray);
+            (bSky ? nSky : nNot)++;
+            if (bGot != bSky) ++nWrong;
+        }
+        printf("        %d places: %d see the sky towards the sun, %d do not, %d disagree\n", nSky + nNot, nSky, nNot, nWrong);
+        check(nSky > 10 && nNot > 10, "M01S01 has places in the sun and places in the shade");
+        check(nWrong <= 1, "the sky test agrees with a second way of asking");
+
+        // The partly shaded bystander: his amount is the share of the line
+        // across him that sees the sky.
+        const float at2[3] = { -544.0f, 181.0f, -1040.0f }, right[3] = { 1, 0, 0 };
+        const float r = 63.0f, amt = scene.SunAmount(at2, right, r, sun, 0.05f);
+        const float perp[3] = { 0.0f, -sun[2] * r, sun[1] * r };        // right x sun
+        const float up[3] = { -sun[0] * 60000.0f, -sun[1] * 60000.0f, -sun[2] * 60000.0f };
+        int nLit = 0;
+        for (int k = 0; k < 200; ++k)
+        {
+            const float f = (k + 0.5f) / 100.0f - 1.0f;
+            const float q[3] = { at2[0] + perp[0]*f, at2[1] + perp[1]*f, at2[2] + perp[2]*f };
+            if (scene.SeesSky(q, up)) ++nLit;
+        }
+        printf("        the bystander at the corner: amount %.3f, sampled %.3f\n", amt, nLit / 200.0f);
+        check(amt > 0.0f && amt < 1.0f && fabsf(amt - nLit / 200.0f) < 0.06f,
+              "a model at the edge of a shadow is lit by the share of it that sees the sky");
+        const float one = scene.SunAmount(at2, right, r, sun, 0.0f);
+        check(one == 0.0f || one == 1.0f, "with ModelSunVariance 0 it is one test: all or nothing");
+
+        // Drawn: the same man, in the sun.
+        struct One : public ILTWorldDynamicObjects
+        {
+            float m_Sun[4]; float m_Pos[3]; bool m_bNoLight, m_bFollows;
+            One() : m_bNoLight(false), m_bFollows(false) { m_Sun[0] = m_Sun[1] = m_Sun[2] = 0.0f; m_Sun[3] = -1.0f;
+                                        m_Pos[0] = -608.0f; m_Pos[1] = 181.0f; m_Pos[2] = -1056.0f; }
+            unsigned int Count() const override { return 1; }
+            bool Get(unsigned int, LTDynamicModel& o) const override
+            {
+                o.sModel = "chars\\models\\MaleBystander_Casual.abc";
+                o.sSkins = "chars\\skins\\MaleBystander_Casual1.dtx";
+                for (int k = 0; k < 3; ++k) o.m_Pos[k] = m_Pos[k];
+                o.m_pSun4 = const_cast<float*>(m_Sun); o.m_fRadius = 63.0f; o.m_bNoLight = m_bNoLight;
+                o.m_bSunFollows = m_bFollows;
+                return true;
+            }
+        } man;
+        const int SW = 160, SH = 120;
+        std::vector<unsigned char> pA(SW*SH*4), pB(SW*SH*4);
+        std::vector<float> zb(SW*SH);
+        // ⚠️ From the side the sun comes from: his back is lit as brightly as a
+        // model can be (grid 131 x 2 + ModelAdd 50) and shows no difference.
+        const float e2[3] = { -560.0f, 220.0f, -960.0f }, a2[3] = { -608.0f, 190.0f, -1056.0f };
+        const float rgb[3] = { 200.0f, 100.0f, 50.0f };
+        auto draw = [&](std::vector<unsigned char>& o) {
+            man.m_Sun[3] = -1.0f;
+            scene.Render(&o[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man); };
+        LTWorldSetSunDir(sun);
+        LTWorldSetSunColor(z);  draw(pA);
+        check(man.m_Sun[3] == -1.0f, "a black sun is no sun: nothing is even worked out");
+        LTWorldSetSunColor(rgb); draw(pB);
+        check(man.m_Sun[3] == 1.0f && pA != pB, "a man in the open is all in the sun, and drawn differently");
+        {
+            // This sun has less blue than the place he stands in: it takes blue
+            // away from the side it shines on, and adds none anywhere.
+            int nLess = 0, nMore = 0;
+            for (size_t i = 2; i < pA.size(); i += 4) { if (pB[i] < pA[i]) ++nLess; if (pB[i] > pA[i]) ++nMore; }
+            printf("        blue: less in %d pixels, more in %d\n", nLess, nMore);
+            check(nLess > 200 && nMore == 0, "a dim sun darkens a model that stands in a bright spot");
+        }
+        man.m_Pos[1] += 1000000.0f;
+        scene.Render(&pB[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man);
+        check(man.m_Sun[3] == 1.0f, "...worked out once: moving does not change it");
+        man.m_bFollows = true;
+        scene.Render(&pB[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man);
+        check(man.m_Sun[3] == 0.0f, "...except FLAG2_DYNAMICDIRLIGHT (the view weapon): far outside the level, no sky");
+        man.m_bFollows = false;
+        man.m_Pos[1] -= 1000000.0f;
+        LTWorldSetSunRule(false, 0.05f); draw(pB);
+        check(pA == pB, "ModelApplySun 0: no sun");
+        LTWorldSetSunRule(true, 0.05f);
+        man.m_bNoLight = true;
+        LTWorldSetSunColor(z);   draw(pA);
+        LTWorldSetSunColor(rgb); draw(pB);
+        check(pA == pB, "FLAG_NOLIGHT: no sun");
+        LTWorldSetSunColor(z);
+    }
+
+    printf("\n--- the level's light grid ---\n");
+    {
+        // ⚠️ WORKED OUT AGAIN, point by point, from the level's own objects: the
+        // engine goes light by light over a box of points, this goes point by
+        // point over every light.
+        const LTWorldInfo& wi = scene.GetWorld().GetWorldInfo();
+        const std::vector<LTWorldObject>& ob = scene.GetWorld().GetObjects();
+        const float cell = 250.0f;          // M01S01 has no LightTableRes
+        auto point = [&](const float* p, int* out) {
+            out[0] = out[1] = out[2] = 48;  // its AmbientLight
+            for (size_t i = 0; i < ob.size(); ++i)
+            {
+                const std::string& t = ob[i].m_sType;
+                if (t != "Light" && t != "DirLight" && t != "ObjectLight") continue;
+                const LTWorldProperty* pLO = ob[i].Find("LightObjects");
+                const LTWorldProperty* pF = ob[i].Find("FastLightObjects");
+                if ((pLO && !pLO->m_bBool) || !pF || !pF->m_bBool) continue;
+                float q[3];
+                if (!ob[i].GetPos(q)) continue;
+                const float r = ob[i].Find("LightRadius")->m_fReal;
+                const float* c = ob[i].Find(t == "DirLight" ? "InnerColor" : "LightColor")->m_Vec;
+                const double d = sqrt((double)(p[0]-q[0])*(p[0]-q[0]) + (double)(p[1]-q[1])*(p[1]-q[1])
+                                    + (double)(p[2]-q[2])*(p[2]-q[2]));
+                if (d >= r) continue;
+                for (int k = 0; k < 3; ++k)
+                { const int v = (int)(out[k] + c[k] * (1.0 - d/r) * (1.0 - d/r)); out[k] = v > 255 ? 255 : v; }
+            }
+        };
+        int nDim[3], nWrong = 0, nPoints = 0, nLit = 0;
+        for (int k = 0; k < 3; ++k) nDim[k] = (int)((wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k]) / cell) + 1;
+        for (int z = 0; z < nDim[2]; z += 2) for (int y = 0; y < nDim[1]; ++y) for (int x = 0; x < nDim[0]; x += 2)
+        {
+            const float p[3] = { wi.m_ExtentsMin[0] + x*cell, wi.m_ExtentsMin[1] + y*cell, wi.m_ExtentsMin[2] + z*cell };
+            int want[3]; float got[3];
+            point(p, want); scene.SampleLightGrid(p, got);
+            ++nPoints;
+            if (want[0] > 60) ++nLit;
+            // Two, because a whole number is cut off after every light.
+            for (int k = 0; k < 3; ++k) if (fabsf(got[k] - want[k]) > 2.0f) { ++nWrong; break; }
+        }
+        printf("        %d x %d x %d; %d points asked, %d brighter than the level's own light, %d wrong\n",
+               nDim[0], nDim[1], nDim[2], nPoints, nLit, nWrong);
+        check(nPoints > 500 && nLit > 20, "M01S01's grid has lit points to compare");
+        check(nWrong == 0, "every point is AmbientLight plus colour x (1 - d/r)^2 of each fast light");
+
+        // Between points: the middle of a cell is the mean of its corners.
+        float mean[3] = { 0, 0, 0 }, mid[3], got[3];
+        for (int c = 0; c < 8; ++c)
+        {
+            float p[3];
+            for (int k = 0; k < 3; ++k) p[k] = wi.m_ExtentsMin[k] + ((k == 1 ? 3 : 9) + ((c >> k) & 1)) * cell;
+            scene.SampleLightGrid(p, got);
+            for (int k = 0; k < 3; ++k) mean[k] += got[k] / 8.0f;
+        }
+        for (int k = 0; k < 3; ++k) mid[k] = wi.m_ExtentsMin[k] + ((k == 1 ? 3 : 9) + 0.5f) * cell;
+        scene.SampleLightGrid(mid, got);
+        check(fabsf(got[0]-mean[0]) < 0.01f && fabsf(got[1]-mean[1]) < 0.01f && fabsf(got[2]-mean[2]) < 0.01f,
+              "between points the eight around are mixed");
+
+        // Outside the level, far beyond memory the original owns: an answer.
+        const float far1[3] = { 1e7f, 1e7f, 1e7f }, far2[3] = { -1e7f, -1e7f, -1e7f };
+        float g1[3], g2[3];
+        scene.SampleLightGrid(far1, g1); scene.SampleLightGrid(far2, g2);
+        check(g1[0] >= 48.0f && g1[0] <= 255.0f && g2[0] >= 48.0f && g2[0] <= 255.0f, "far outside the level it still answers");
+        CLTWorldScene none; none.SampleLightGrid(mid, got);
+        check(got[0] == 0.0f && got[1] == 0.0f && got[2] == 0.0f, "no level: black");
+    }
+
+    printf("\n--- the light on the level's own props ---\n");
+    {
+        // A light 100 up from a model turned a quarter round, and a sun from
+        // above: at 2x the light is 200 away and the sun counts double.
+        float w[16] = { 0,0,1,0, 0,1,0,0, -1,0,0,0, 0,0,0,1 };
+        LTModelDraw::LTModelLighting L; memset(&L, 0, sizeof L);
+        L.m_nLights = 2; L.m_InvR2[0] = 1.0f / 90000.0f; L.m_Pos[0][1] = 100.0f; L.m_Dir[0][1] = -1.0f;
+        L.m_Dir[1][1] = -1.0f;
+        const float s1[3] = { 1, 1, 1 }, s2[3] = { 2, 2, 2 }, sx[3] = { 3, 1, 1 };
+        LTModelDraw::LTModelLighting A = L, B = L, C = L;
+        LTWorldLightsThroughScale(w, s1, A); LTWorldLightsThroughScale(w, s2, B);
+        check(!memcmp(&A, &L, sizeof L), "a model at its own size: the lights stay where they are");
+        check(fabsf(B.m_Pos[0][1] - 200.0f) < 1e-3f && fabsf(B.m_Dir[0][1] + 1.0f) < 1e-5f
+              && B.m_InvR2[0] == L.m_InvR2[0] && fabsf(B.m_Dir[1][1] + 2.0f) < 1e-5f,
+              "at 2x: the light twice as far, its reach the same, the sun double (the original's transpose)");
+        // 3x along the model's own x, which this turn points along the world's z.
+        C.m_Pos[0][0] = 10.0f; C.m_Pos[0][1] = 0.0f; C.m_Pos[0][2] = 10.0f;
+        LTWorldLightsThroughScale(w, sx, C);
+        check(fabsf(C.m_Pos[0][0] - 10.0f) < 1e-3f && fabsf(fabsf(C.m_Pos[0][2]) - 30.0f) < 1e-3f,
+              "a scale along one side works along the MODEL's side, not the world's");
+
+        // Drawn: a prop of this level, as the running game describes it.
+        static LTDynamicModel s_Say; static float s_Sun[4]; static int s_nAsked;
+        const LTWorldLiveLookFn fn = [](unsigned int, LTDynamicModel& o) -> bool {
+            ++s_nAsked;
+            for (int k = 0; k < 3; ++k) o.m_Colour[k] = s_Say.m_Colour[k];
+            o.m_bNoLight = s_Say.m_bNoLight; o.m_pSun4 = s_Sun; o.m_fRadius = 40.0f;
+            return true; };
+        const std::vector<LTWorldObject>& ob = scene.GetWorld().GetObjects();
+        const int SW = 160, SH = 120;
+        std::vector<unsigned char> pFile(SW*SH*4), pBlack(SW*SH*4), pWhite(SW*SH*4), pRed(SW*SH*4), pAgain(SW*SH*4);
+        std::vector<float> zb(SW*SH);
+        const float at3[3] = { -608.0f, 190.0f, -1056.0f };
+        float best = 3.4e38f, e2[3] = { 0, 0, 0 }, a2[3] = { 0, 0, 0 };
+        for (size_t i = 0; i < ob.size(); ++i)
+        {
+            std::string m, k;
+            if (ob[i].m_sType != "PropType" || !scene.ResolveObjectModel(i, m, k)) continue;
+            const LTWorldProperty* pP = ob[i].Find("Pos");
+            if (!pP) continue;
+            float d2 = 0.0f; for (int c = 0; c < 3; ++c) d2 += (pP->m_Vec[c]-at3[c])*(pP->m_Vec[c]-at3[c]);
+            if (d2 < best) { best = d2; for (int c = 0; c < 3; ++c) { a2[c] = pP->m_Vec[c]; e2[c] = a2[c]; } e2[0] += 70.0f; e2[1] += 50.0f; e2[2] += 70.0f; }
+        }
+        auto draw = [&](std::vector<unsigned char>& o) { scene.Render(&o[0], &zb[0], SW, SH, e2, a2, 1.4f); };
+        auto sum = [&](const std::vector<unsigned char>& o, int c) { long long n = 0; for (size_t i = c; i < o.size(); i += 4) n += o[i]; return n; };
+        draw(pFile);
+        LTWorldScene_SetLiveLookQuery(fn);
+        for (int k = 0; k < 3; ++k) s_Say.m_Colour[k] = 0.0f;
+        s_Say.m_bNoLight = false; s_Sun[3] = -1.0f; draw(pBlack);
+        for (int k = 0; k < 3; ++k) s_Say.m_Colour[k] = 1.0f;
+        draw(pWhite);
+        s_Say.m_Colour[1] = s_Say.m_Colour[2] = 0.0f; draw(pRed);
+        printf("        asked %d times; red channel %lld black, %lld white, %lld red; green %lld black, %lld red\n",
+               s_nAsked, sum(pBlack,0), sum(pWhite,0), sum(pRed,0), sum(pBlack,1), sum(pRed,1));
+        check(s_nAsked > 0 && sum(pWhite,0) > sum(pBlack,0) && sum(pWhite,1) > sum(pBlack,1),
+              "a prop is drawn in the colour the game gave it");
+        check(sum(pRed,0) == sum(pWhite,0) && sum(pRed,1) == sum(pBlack,1), "...each channel by its own");
+        check(s_Sun[3] == -1.0f, "no sun in the level: none worked out for a prop");
+        const float sun[3] = { -0.4774f, -0.7193f, -0.5049f }, rgb[3] = { 200.0f, 100.0f, 50.0f }, z[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; ++k) s_Say.m_Colour[k] = 1.0f;
+        LTWorldSetSunDir(sun); LTWorldSetSunColor(rgb); draw(pAgain);
+        check(s_Sun[3] >= 0.0f, "with one: worked out, and kept on the object");
+        s_Say.m_bNoLight = true; draw(pRed);
+        LTWorldSetSunColor(z); draw(pAgain);
+        check(pRed == pAgain && pAgain != pWhite, "FLAG_NOLIGHT: its own colour, whatever the level's light");
+        LTWorldScene_SetLiveLookQuery(0);
+        draw(pAgain);
+        check(pAgain == pFile, "no running game: the world file's answer again");
+    }
+
     printf("\n--- front-to-back ordering ---\n");
     {
         const int SW = 256, SH = 192;

@@ -99,12 +99,41 @@ unsigned int    LTServerHost_ObjectsUpdated();
 unsigned int    LTServerHost_MessagesHandled();
 float           LTServerHost_Time();
 
+// ⚠️ THE ANIMATION KEYS CROSSED SINCE THE LAST CALL, FOR THE CLIENT'S COPIES.
+// The original's client plays the server's animations itself and tells the game
+// as they cross a key (IClientShell::OnModelKey); this client's copies do not
+// animate, so the server's own crossings are handed over instead. Everybody
+// else's footsteps (CCharacterFX) and the thud of a falling body (CBodyFX) are
+// played from these and nowhere else.
+struct LTServerClientKey
+{
+    void*                       m_hServer;
+    std::vector<std::string>    m_Args;
+};
+void            LTServerHost_TakeClientKeys(std::vector<LTServerClientKey>& out);
+
+// ⚠️ HAS THE GAME PAUSED THE SERVER (SS_PAUSED -- a menu, the pause key, a
+// message box)? While it has, the clock and the objects stand still.
+bool            LTServerHost_IsPaused();
+
+// The client started a new session (ILTClient::StartGame). The original makes
+// a new server for one, and a new server is not paused.
+void            LTServerHost_NewSession();
+
 // ⚠️ DID THE GAME JUST START A WORLD? True exactly ONCE after the game's own
 // RunWorld, then false again. The host uses it to do the CLIENT half of
 // entering a world -- add the client, make its player object, call
 // OnEnterWorld -- at the moment the game actually asked for a level, which is
 // not something the host can predict at startup.
 bool            LTServerHost_TakeWorldStarted();
+
+// ⚠️ THE LEVEL'S SUN, once per ILTServer::SetGlobalLightObject and not before
+// the client is in the world: the way it shines (the object's forward), its
+// colour 0..255 and its BrightScale. lithtech.exe sends these AFTER the game's
+// queued messages, and that order decides: with the time of day off the game's
+// own MID_TIMEOFDAYCOLOR sets a zero direction, and the level's must win. The
+// host calls it after LTMessage_PumpClient.
+bool            LTServerHost_TakeSun(float* pDir3, float* pRGB255, float* pfBright);
 
 // ⚠️ DELIVER A COMMAND TRANSITION TO THE SERVER SHELL. The client shell gets
 // its own OnCommandOn from the host's frame loop; this is the other half.
@@ -183,10 +212,12 @@ void            LTServerHost_SetSoundPlayer(LTServerSoundFn fn);
 typedef LTRESULT (*LTServerSoundDoneFn)(HLTSOUND h, LTBOOL* pbDone);
 typedef LTRESULT (*LTServerSoundDurFn)(HLTSOUND h, LTFLOAT* pfDuration);
 typedef void     (*LTServerSoundKillFn)(HLTSOUND h);
+typedef LTRESULT (*LTServerSoundMoveFn)(HLTSOUND h, LTVector* pPos);
 void            LTServerHost_SetSoundQueries(LTServerSoundDoneFn fnDone,
                                              LTServerSoundDurFn fnDur,
                                              LTServerSoundKillFn fnKill,
-                                             LTServerSoundKillFn fnKillLoop);
+                                             LTServerSoundKillFn fnKillLoop,
+                                             LTServerSoundMoveFn fnMove);
 
 // ⚠️ ILTServer::IsCommandOn -- the server asking whether a CLIENT holds a
 // command (fire, duck, run). PlayerObj.cpp:1213-1317 picks the player's
@@ -201,6 +232,7 @@ void            LTServerHost_SetCommandQuery(LTServerCommandFn fn);
 // visible) -- installed into the world renderer by the host.
 int             LTServerHost_WorldObjectLive(unsigned int nWorldIndex);
 bool            LTServerHost_WorldObjectPose(unsigned int nWorldIndex, float* pPos3, float* pQuat4);
+bool            LTServerHost_WorldObjectLook(unsigned int nWorldIndex, struct LTDynamicModel& io);
 bool            LTServerHost_WorldObjectAnim(unsigned int nWorldIndex, int* pnAnim, float* pfSeconds, bool* pbLoop);
 
 // Per-class object and MID_UPDATE counts. See CLTServerObjects::DumpClassCensus.

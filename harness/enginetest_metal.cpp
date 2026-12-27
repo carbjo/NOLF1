@@ -227,6 +227,61 @@ int main(int argc, char** argv)
               "the GPU's environment maps match the software's");
         check(envCtl.m_fMean > envSame.m_fMean * 3.0 && envGpuCtl.m_fMean > envSame.m_fMean * 3.0,
               "CONTROL: and both pictures differ from the same view with the option off");
+        // ⚠️ ADDED SIGNED: an env map darkens as well as brightens. The rule the
+        // port had first (EnvMapAlpha's) could only add light.
+        size_t nUp = 0, nDown = 0, gUp = 0, gDown = 0;
+        for (size_t i = 1; i < sOn.size(); i += 4)
+        {
+            if (sOn[i] > sOff[i] + 4) ++nUp;   if (sOn[i] + 4 < sOff[i]) ++nDown;
+            if (gOn[i] > sOff[i] + 12) ++gUp;  if (gOn[i] + 12 < sOff[i]) ++gDown;
+        }
+        printf("        brighter / darker with it: software %zu / %zu, GPU %zu / %zu pixels\n", nUp, nDown, gUp, gDown);
+        check(nUp > 100 && nDown > 100 && gUp > 100 && gDown > 100, "the reflection brightens in places and darkens in others");
+        // DetailTextureAdd 0: multiplied, so it can only darken.
+        LTWorldSetDetailTextures(true, false, 1.0f);
+        std::vector<unsigned char> sMul((size_t)W*H*4, 0), gMul((size_t)W*H*4, 0), sMul0((size_t)W*H*4, 0);
+        envScene.Render(&sMul[0], &depth[0], W, H, eE, aE, 1.4f);
+        envScene.RenderMetalOffscreen(&gMul[0], W, H, eE, aE, 1.4f);
+        LTWorldSetEnvMaps(false, 1.0f);
+        envScene.Render(&sMul0[0], &depth[0], W, H, eE, aE, 1.4f);
+        LTWorldSetEnvMaps(true, 1.0f);
+        LTWorldSetDetailTextures(true, true, 1.0f);
+        size_t mUp = 0, mDown = 0;
+        for (size_t i = 1; i < sMul.size(); i += 4) { if (sMul[i] > sMul0[i] + 1) ++mUp; if (sMul[i] + 4 < sMul0[i]) ++mDown; }
+        const Diff mSame = Compare(sMul, gMul);
+        printf("        DetailTextureAdd 0: %zu brighter, %zu darker; GPU vs software %.2f\n", mUp, mDown, mSame.m_fMean);
+        check(mUp == 0 && mDown > 100 && mSame.m_fCloseShare > 0.95, "DetailTextureAdd 0 multiplies it instead, on both");
+    }
+
+    // ---- THE WORLD'S DETAIL TEXTURES ------------------------------------- //
+    //
+    // The stone corner of M01S02's first courtyard, close up: the grain must be
+    // there (CONTROL: the option off) and be the same grain on both renderers.
+    {
+        CLTWorldScene detScene;
+        check(detScene.Load(&fm, "WORLDS\\M01S02.DAT"), "M01S02 loads for its detail textures");
+        const float eD[3] = { 4256.0f, -1540.0f, 3120.0f }, aD[3] = { 4256.0f, -1600.0f, 3041.0f };
+        std::vector<unsigned char> sOn((size_t)W*H*4, 0), gOn(sOn), sOff(sOn), gOff(sOn);
+        LTWorldSetDetailTextures(true, true, 1.0f);
+        detScene.Render(&sOn[0], &depth[0], W, H, eD, aD, 1.4f);
+        check(detScene.RenderMetalOffscreen(&gOn[0], W, H, eD, aD, 1.4f), "the GPU renders the detailed view");
+        LTWorldSetDetailTextures(false, true, 1.0f);
+        detScene.Render(&sOff[0], &depth[0], W, H, eD, aD, 1.4f);
+        detScene.RenderMetalOffscreen(&gOff[0], W, H, eD, aD, 1.4f);
+        LTWorldSetDetailTextures(true, true, 1.0f);
+
+        // The grain alone: what switching it on changes, software and GPU.
+        double dSize = 0.0, dTerm = 0.0; size_t n = 0;
+        for (size_t i = 0; i < sOn.size(); ++i)
+        {
+            if ((i & 3) == 3) continue;
+            const int s = (int)sOn[i] - sOff[i], g = (int)gOn[i] - gOff[i];
+            dSize += abs(s); dTerm += abs(s - g); ++n;
+        }
+        printf("        detail changes the picture by %.2f (software); the GPU's differs from it by %.2f\n",
+               dSize / n, dTerm / n);
+        check(dSize / n > 1.0, "CONTROL: detail textures change the picture");
+        check(dTerm * 3.0 < dSize, "and the GPU adds the same detail the software does");
     }
 
     // ---- AN ANIMATED `.spr` SURFACE (HANDOVER 5em) ----------------------- //
@@ -267,6 +322,260 @@ int main(int argc, char** argv)
                nRegion, dNow, dThen);
         check(nRegion > 300, "the sign's frame changes between 0 s and 0.5 s (software)");
         check(dNow * 3.0 < dThen, "CONTROL: the GPU shows the frame of the moment, not frame 0");
+    }
+
+    // ---- A PANNING SURFACE (LTSurfacePan) -------------------------------- //
+    //
+    // ⚠️ TWO SURFACES, BECAUSE THE GPU HAS TWO PATHS. T01S02's waterfall is
+    // see-through and rebuilt every frame; M11S01's Door86 is opaque, so its
+    // triangles would be baked into the static world and stand still. The GPU
+    // is therefore drawn at 0 s FIRST, which is when it bakes. Each is seen
+    // from straight in front of its biggest panning polygon.
+    {
+        struct Case { const char* m_pWorld; const char* m_pModel; const char* m_pWhat; };
+        const Case kCases[2] = {
+            { "WORLDS\\T01S02.DAT", "Door57", "waterfall (blended)" },
+            { "WORLDS\\M11S01.DAT", "Door86", "opaque surface" },
+        };
+        for (int c = 0; c < 2; ++c)
+        {
+            printf("        %s %s, the %s:\n", kCases[c].m_pWorld, kCases[c].m_pModel, kCases[c].m_pWhat);
+            CLTWorld w;
+            check(w.LoadThroughFileMgr(&fm, kCases[c].m_pWorld), "the world loads");
+            const LTWorldSurface* pS = 0;
+            float eP[3] = { 0, 0, 0 }, aP[3] = { 0, 0, 0 }, fBest = 0.0f;
+            const std::vector<LTWorldModelHeader>& mdl = w.GetModels();
+            for (size_t i = 0; i < mdl.size(); ++i)
+            {
+                const LTWorldModelHeader& M = mdl[i];
+                if (M.m_sName != kCases[c].m_pModel) continue;
+                for (size_t q = 0; q < M.m_Polys.size(); ++q)
+                {
+                    const LTWorldPoly& po = M.m_Polys[q];
+                    const LTWorldSurface& sf = M.m_Surfaces[po.m_nSurface];
+                    const LTWorldPlane& pl = M.m_Planes[sf.m_nPlane];
+                    // Drawn, panning, and upright (the camera's up is world up).
+                    if (!LTSurfacePans(sf) || (sf.m_nFlags & 0x14) || fabsf(pl.m_Normal[1]) > 0.5f) continue;
+                    float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f }, d2 = 0.0f;
+                    for (size_t k = 0; k < po.m_Verts.size(); ++k)
+                        for (int r = 0; r < 3; ++r)
+                        {
+                            const float f = M.m_Points[po.m_Verts[k].m_nPoint].m_Pos[r];
+                            if (f < mn[r]) mn[r] = f;
+                            if (f > mx[r]) mx[r] = f;
+                        }
+                    for (int r = 0; r < 3; ++r) d2 += (mx[r] - mn[r]) * (mx[r] - mn[r]);
+                    if (d2 <= fBest) continue;
+                    fBest = d2; pS = &sf;
+                    for (int r = 0; r < 3; ++r)
+                    { aP[r] = 0.5f * (mn[r] + mx[r]); eP[r] = aP[r] + 60.0f * pl.m_Normal[r]; }
+                }
+            }
+            check(pS != 0, "and has an upright panning polygon");
+            if (!pS) continue;
+
+            CLTWorldScene scene;
+            scene.Load(&fm, kCases[c].m_pWorld);
+            std::vector<unsigned char> s0((size_t)W*H*4, 0), s5((size_t)W*H*4, 0), g0((size_t)W*H*4, 0), g5((size_t)W*H*4, 0);
+            LTWorldSetSpriteClock(0.0);
+            scene.Render(&s0[0], &depth[0], W, H, eP, aP, 1.2f);
+            scene.RenderMetalOffscreen(&g0[0], W, H, eP, aP, 1.2f);
+            LTWorldSetSpriteClock(0.7);
+            scene.Render(&s5[0], &depth[0], W, H, eP, aP, 1.2f);
+            scene.RenderMetalOffscreen(&g5[0], W, H, eP, aP, 1.2f);
+            LTWorldSetSpriteClock(0.0);
+
+            long long nRegion = 0; double dNow = 0.0, dThen = 0.0;
+            for (size_t i = 0; i < s0.size(); i += 4)
+            {
+                if (s0[i] == s5[i] && s0[i+1] == s5[i+1] && s0[i+2] == s5[i+2]) continue;
+                ++nRegion;
+                for (int k = 0; k < 3; ++k)
+                {
+                    dNow  += abs((int)g5[i+k] - (int)s5[i+k]);
+                    dThen += abs((int)g5[i+k] - (int)g0[i+k]);
+                }
+            }
+            if (nRegion) { dNow /= (double)(nRegion * 3); dThen /= (double)(nRegion * 3); }
+            printf("        %lld pixels change 0 s -> 0.7 s; GPU at 0.7 s differs %.2f from the software, %.2f from itself at 0 s\n",
+                   nRegion, dNow, dThen);
+            check(nRegion > 1000, "the surface moves (software)");
+            check(dThen > 1.0 && dNow * 2.0 < dThen, "and the GPU moves it to the same place");
+
+            if (c == 0)
+            {
+                // ⚠️ THE RATE BY HAND: "Pan 0 2000" on |Q| 0.128 is 2000 x
+                // 0.128 x 0.128 = 32.768 texels a second, all of it along V,
+                // and DOWN the wall: Q points down and v falls.
+                float u = 1.0f, v = 1.0f;
+                LTWorldSetSpriteClock(1.0);
+                LTSurfacePan(*pS, 256, 256, &u, &v);
+                LTWorldSetSpriteClock(0.0);
+                check(fabsf(u) < 1e-4f && fabsf(v + 32.768f) < 0.01f && pS->m_Q[1] < 0.0f,
+                      "Pan 0 2000 moves the waterfall 32.768 texels a second, downwards");
+            }
+        }
+    }
+
+    // ---- THE SKY'S OWN RULES: UNFOGGED OBJECTS, AND LIGHT ---------------- //
+    //
+    // ⚠️ M07S02's sky fog is solid from the first unit, and its clouds, sun and
+    // flare are the ones with FLAG_FOGDISABLE: with the flag unread the whole
+    // sky is one flat colour. Its flare's texture has an EMPTY alpha channel --
+    // read as "shows nothing", it was never drawn at all. Seen from high above
+    // the level, straight at the sun (yaw 40, pitch 30).
+    {
+        struct SkyXform : ILTWorldModelXform
+        {
+            bool m_bUnfogged; float m_fTint;
+            bool  GetModelTransform(const std::string&, float*) const override { return false; }
+            bool  IsModelUnfogged(const std::string& n) const override
+            { return m_bUnfogged && (n == "Clouds1" || n == "Moon" || n == "MoonFlare"); }
+            bool GetModelColor(const std::string& n, float* p) const override
+            { if (n != "MoonFlare" || m_fTint >= 1.0f) return false; p[0] = p[1] = p[2] = m_fTint; return true; }
+        };
+        printf("        WORLDS\\M07S02.DAT, the sky:\n");
+        CLTWorldScene scene;
+        check(scene.Load(&fm, "WORLDS\\M07S02.DAT"), "the world loads");
+        const float eP[3] = { 0.0f, 20000.0f, 0.0f };
+        const float aP[3] = { 0.5567f, 20000.5f, 0.6634f };
+        // The level's own numbers; in the game they arrive as console variables.
+        LTFogState fw, fs;
+        fs.m_bOn = true; fs.m_fNear = -1000.0f; fs.m_fFar = 100.0f;
+        fs.m_RGB[0] = 160.0f; fs.m_RGB[1] = 180.0f; fs.m_RGB[2] = 200.0f;
+        scene.SetFog(fw, fs);
+        // 0 every object fogged, 1 the flag read, 2 the flare turned off.
+        std::vector<unsigned char> sw[3], gp[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            SkyXform x; x.m_bUnfogged = (c != 0); x.m_fTint = (c == 2) ? 0.0f : 1.0f;
+            sw[c].assign((size_t)W*H*4, 0); gp[c].assign((size_t)W*H*4, 0);
+            scene.Render(&sw[c][0], &depth[0], W, H, eP, aP, 1.2f, &x);
+            scene.RenderMetalOffscreen(&gp[c][0], W, H, eP, aP, 1.2f, &x);
+        }
+        double dFog[2] = { 0, 0 }, dAgree = 0; long long nLit[2] = { 0, 0 }, nDark[2] = { 0, 0 };
+        for (size_t i = 0; i < sw[0].size(); i += 4)
+            for (int k = 0; k < 3; ++k)
+            {
+                dFog[0] += abs((int)sw[1][i+k] - (int)sw[0][i+k]);
+                dFog[1] += abs((int)gp[1][i+k] - (int)gp[0][i+k]);
+                dAgree  += abs((int)gp[1][i+k] - (int)sw[1][i+k]);
+                const int a = (int)sw[1][i+k] - (int)sw[2][i+k], b = (int)gp[1][i+k] - (int)gp[2][i+k];
+                nLit[0] += a > 4;  nLit[1] += b > 4;
+                nDark[0] += a < -2; nDark[1] += b < -2;
+            }
+        const double n = (double)W * H * 3;
+        printf("        the flag changes the picture by %.1f (software) %.1f (GPU); they differ by %.2f; the flare lights %lld / %lld channels, darkens %lld / %lld\n",
+               dFog[0] / n, dFog[1] / n, dAgree / n, nLit[0], nLit[1], nDark[0], nDark[1]);
+        check(dFog[0] / n > 5.0 && dFog[1] / n > 5.0, "an object that asks for no fog gets none, on both");
+        check(dAgree / n < 2.0, "and both draw the same sky");
+        check(nLit[0] > 1000 && nLit[1] > 1000, "the flare is seen, though its alpha is empty");
+        check(nDark[0] == 0 && nDark[1] == 0, "and only ever adds light");
+    }
+
+    // ---- A WORLD OBJECT'S OWN COLOUR, AND ADDED LIGHT -------------------- //
+    //
+    // ⚠️ T01S03's station signs are a brush drawn as ADDED LIGHT whose colour
+    // the game's Controller fades: orange, black, green when done. With the
+    // colour ignored and the brush blended they were grey boxes that never lit.
+    {
+        struct ColXform : ILTWorldModelXform
+        {
+            std::string m_sWho;             // empty = every model
+            float m_C[3]; bool m_bOn; bool m_bHide;
+            bool GetModelTransform(const std::string&, float*) const override { return false; }
+            bool IsModelHidden(const std::string& n) const override { return m_bHide && n == m_sWho; }
+            bool GetModelColor(const std::string& n, float* p) const override
+            { if (!m_bOn || (!m_sWho.empty() && n != m_sWho)) return false;
+              for (int k = 0; k < 3; ++k) p[k] = m_C[k]; return true; }
+        };
+        printf("        WORLDS\\T01S03.DAT, the station sign:\n");
+        CLTWorldScene scene;
+        check(scene.Load(&fm, "WORLDS\\T01S03.DAT"), "the world loads");
+        const float aP[3] = { -864.0f, -56.0f, -2016.0f };
+        const float eP[3] = { -864.0f, -36.0f, -2016.0f + 150.0f };
+        // 0 hidden, 1 black, 2 orange, 3 every model half red
+        std::vector<unsigned char> sw[4], gp[4];
+        for (int c = 0; c < 4; ++c)
+        {
+            ColXform x; x.m_sWho = "Course1Light"; x.m_bOn = (c != 0); x.m_bHide = (c == 0);
+            x.m_C[0] = x.m_C[1] = x.m_C[2] = 0.0f;
+            if (c == 2) { x.m_C[0] = 1.0f; x.m_C[1] = 0.5f; }
+            if (c == 3) { x.m_sWho.clear(); x.m_C[0] = 0.5f; }
+            sw[c].assign((size_t)W*H*4, 0); gp[c].assign((size_t)W*H*4, 0);
+            scene.Render(&sw[c][0], &depth[0], W, H, eP, aP, 1.2f, &x);
+            scene.RenderMetalOffscreen(&gp[c][0], W, H, eP, aP, 1.2f, &x);
+        }
+        long long nBlack[2] = { 0, 0 }, nR[2] = { 0, 0 }, nB[2] = { 0, 0 }, nDark[2] = { 0, 0 }, nGB[2] = { 0, 0 };
+        double dAgree[2] = { 0, 0 }, dRed = 0;
+        for (size_t i = 0; i < sw[0].size(); i += 4)
+        {
+            for (int r = 0; r < 2; ++r)
+            {
+                const std::vector<unsigned char>* p = r ? gp : sw;
+                for (int k = 0; k < 3; ++k)
+                {
+                    nBlack[r] += abs((int)p[1][i+k] - (int)p[0][i+k]) > 1;
+                    nDark[r]  += (int)p[2][i+k] - (int)p[0][i+k] < -1;
+                }
+                nR[r]  += (int)p[2][i]   - (int)p[0][i]   > 20;
+                nB[r]  += (int)p[2][i+2] - (int)p[0][i+2] > 1;
+                nGB[r] += p[3][i+1] > 1 || p[3][i+2] > 1;
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                dAgree[0] += abs((int)gp[2][i+k] - (int)sw[2][i+k]);
+                dAgree[1] += abs((int)gp[3][i+k] - (int)sw[3][i+k]);
+            }
+            dRed += sw[3][i];
+        }
+        const double n = (double)W * H * 3;
+        printf("        black: %lld / %lld channels differ from no sign; orange lights %lld / %lld pixels red, %lld / %lld blue, darkens %lld / %lld; renderers differ by %.2f, all red by %.2f (%lld / %lld pixels not red, mean red %.1f)\n",
+               nBlack[0], nBlack[1], nR[0], nR[1], nB[0], nB[1], nDark[0], nDark[1],
+               dAgree[0] / n, dAgree[1] / n, nGB[0], nGB[1], dRed * 3.0 / n);
+        check(nBlack[0] == 0 && nBlack[1] == 0, "coloured black, the sign adds nothing");
+        check(nR[0] > 300 && nR[1] > 300, "coloured orange, it lights up, on both");
+        check(nB[0] == 0 && nB[1] == 0 && nDark[0] == 0 && nDark[1] == 0, "in that colour only, and never darkens");
+        check(dAgree[0] / n < 2.0, "and both draw the same");
+        check(nGB[0] * 50 < (long long)W * H && nGB[1] * 50 < (long long)W * H && dRed * 3.0 / n > 5.0 && dAgree[1] / n < 2.0,
+              "an ordinary (lightmapped) object takes its colour too, on both");
+    }
+
+    // ⚠️ ...and M11S01's "Pink Space Lounge", added light from an ANIMATED
+    // sprite whose alpha is empty: blended by it, the sign was never seen, and
+    // copied once per sprite it would stand on one frame.
+    {
+        printf("        WORLDS\\M11S01.DAT, the neon sign:\n");
+        CLTWorldScene scene;
+        check(scene.Load(&fm, "WORLDS\\M11S01.DAT"), "the world loads");
+        struct HideXform : ILTWorldModelXform
+        {
+            bool GetModelTransform(const std::string&, float*) const override { return false; }
+            bool IsModelHidden(const std::string& n) const override { return n == "neonsign"; }
+        } hide;
+        const float aP[3] = { 48.0f, 80.0f, 2424.0f }, eP[3] = { 48.0f, 120.0f, 2624.0f };
+        // 0 no sign, 1 the sign at 0.3 s, 2 at 1.2 s
+        std::vector<unsigned char> sw[3], gp[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            LTWorldSetSpriteClock(c == 2 ? 1.2 : 0.3);
+            sw[c].assign((size_t)W*H*4, 0); gp[c].assign((size_t)W*H*4, 0);
+            scene.Render(&sw[c][0], &depth[0], W, H, eP, aP, 1.2f, c ? 0 : &hide);
+            scene.RenderMetalOffscreen(&gp[c][0], W, H, eP, aP, 1.2f, c ? 0 : &hide);
+        }
+        LTWorldSetSpriteClock(0.0);
+        long long nLit[2] = { 0, 0 }, nMoved[2] = { 0, 0 }; double dAgree = 0;
+        for (size_t i = 0; i < sw[0].size(); i += 4)
+        {
+            nLit[0] += (int)sw[1][i] - (int)sw[0][i] > 40;    nLit[1] += (int)gp[1][i] - (int)gp[0][i] > 40;
+            nMoved[0] += abs((int)sw[2][i] - (int)sw[1][i]) > 40; nMoved[1] += abs((int)gp[2][i] - (int)gp[1][i]) > 40;
+            for (int k = 0; k < 3; ++k) dAgree += abs((int)gp[2][i+k] - (int)sw[2][i+k]);
+        }
+        const double n = (double)W * H * 3;
+        printf("        the sign lights %lld / %lld pixels, %lld / %lld change with its frame; renderers differ by %.2f\n",
+               nLit[0], nLit[1], nMoved[0], nMoved[1], dAgree / n);
+        check(nLit[0] > 200 && nLit[1] > 200, "the neon sign is seen, though its alpha is empty");
+        check(nMoved[0] > 200 && nMoved[1] > 200 && dAgree / n < 2.0, "and changes frame, on both alike");
     }
 
     // ---- A ROTATABLE SPRITE LIES IN ITS OWN PLANE (HANDOVER 5em) -------- //

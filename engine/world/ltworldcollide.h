@@ -66,7 +66,9 @@ public:
     // ⚠️ THE DOOR TRIANGLES RAYS SEE, when that is not all of them (DEVIATIONS
     // E-008: rays pass through the power lines). Contact and ground tests keep
     // SetDynamic's list. Never set (walk mode) = the same list.
-    void            SetDynamicRay(const std::vector<float>& tris);
+    // polys: LTWorldPolyId of each, for RaySegment's pDoorPoly; may be left out.
+    void            SetDynamicRay(const std::vector<float>& tris,
+                                  const std::vector<unsigned int>& polys = std::vector<unsigned int>());
 
     // ⚠️ A STATIC BRUSH OBJECT THAT IS GONE (5ds). The grid is built once,
     // but a destructible world model (M08S04's vent louvres, shot away) is
@@ -129,6 +131,13 @@ public:
                                float* pPoint3, float* pNormal3, float* pT,
                                unsigned int* pPolyId) const;
 
+    // ...and the DOOR's polygon when it was a door triangle that was hit (then
+    // *pPolyId is 0; 0 otherwise). Apart from pPolyId because rays that ask the
+    // brush module as well take "no polygon" here to mean "ask there".
+    bool            RaySegment(const float* pFrom3, const float* pTo3,
+                               float* pPoint3, float* pNormal3, float* pT,
+                               unsigned int* pPolyId, unsigned int* pDoorPoly) const;
+
     // True when a sphere at this position overlaps anything solid. Used to
     // decide whether a spawn point is inside geometry.
     bool            Overlaps(const float* pPos3, float fRadius) const;
@@ -160,7 +169,7 @@ private:
     // returns true if one was. bCull skips a block of door triangles whose
     // box the segment misses (5ee); false tests every one (the old way).
     bool            RayDynamic(const float* o, const float* d, bool bCull,
-                               float* pBest, float* pNormal3) const;
+                               float* pBest, float* pNormal3, unsigned int* pPoly = 0) const;
 
     std::vector<float>              m_Tris;     // 9 floats per triangle
     std::vector<unsigned int>       m_TriPoly;  // LTWorldPolyId, one per triangle
@@ -177,6 +186,7 @@ private:
     std::vector<void*>              m_DynOwner; // one per m_Dyn triangle, or empty
     std::vector<unsigned int>       m_DynPoly;  // the same, its LTWorldPolyId
     std::vector<float>              m_DynRay;   // the ones rays test, if m_bDynRay
+    std::vector<unsigned int>       m_DynRayPoly;   // one per m_DynRay triangle, or empty
     bool                            m_bDynRay = false;
     std::vector<float>              m_DynBox;   // per kDynBlock of m_Dyn: min3 max3 (5ee)
     std::vector<float>              m_DynRayBox;    // ...and of m_DynRay

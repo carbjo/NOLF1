@@ -205,6 +205,10 @@ public:
         // original starts when the object (or a new file) reaches it (5em).
         float           m_fSprStart = 0.0f;
 
+        // How much of it is in the sun: where that was worked out, then the
+        // amount, -1 until it is first drawn (LTDynamicModel::m_pSun4).
+        mutable float   m_Sun[4] = { 0.0f, 0.0f, 0.0f, -1.0f };
+
         // ⚠️ RESTORED FROM A SAVE THAT DID NOT KEEP FLAG2 AND THE SCALE
         // (version 9 and older, or a version-10 record that inherited this):
         // a SPRITE whose look is unknown is not drawn -- a security camera's

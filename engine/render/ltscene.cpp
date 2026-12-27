@@ -25,6 +25,7 @@
 #include "ltworldcollide.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
+#include "ltserverhost.h"      // a new session is not paused
 #include "ltclock.h"
 #include "ltfilemgr.h"
 #include "ltnullrender.h"
@@ -391,8 +392,18 @@ LTSceneObject* CLTScene::CreateObject(const LTSceneCreateInfo& info)
         const bool b = (getenv("LT_NOCANVAS") != 0);
         if (b) { printf("[LT3D] LT_NOCANVAS=1 -- OT_CANVAS refused: no laser beams, zipcord or flashlight cone (old)\n"); fflush(stdout); }
         return b; }();
+    // ⚠️ AND OT_WORLDMODEL, only as the copy an effect is attached to
+    // (2026-12-27): the sun and moon flares are world models in the sky whose
+    // CLensFlareFX fades them by how directly the camera looks at them. With no
+    // copy the effect was dropped and they shone at full strength from any
+    // angle. It draws nothing itself. LT_NOSKYFLARE=1 refuses it again.
+    static const bool s_bNoFlare = []() {
+        const bool b = (getenv("LT_NOSKYFLARE") != 0);
+        if (b) { printf("[LT3D] LT_NOSKYFLARE=1 -- effects on world models refused: sun and moon flares never fade (old)\n"); fflush(stdout); }
+        return b; }();
     if (info.m_nType == OT_LIGHT && LTDynLightsEnabled()) { /* accepted */ }
     else if (info.m_nType == OT_CANVAS && !s_bNoCanvas) { /* accepted */ }
+    else if (info.m_nType == OT_WORLDMODEL && info.m_bWorldModelOK && !s_bNoFlare) { /* accepted */ }
     else if (info.m_nType != OT_MODEL && info.m_nType != OT_CAMERA &&
         info.m_nType != OT_NORMAL && info.m_nType != OT_SPRITE &&
         info.m_nType != OT_CONTAINER &&
@@ -1509,9 +1520,10 @@ static HLOCALOBJ SC_CreateObject(ObjectCreateStruct* pStruct)
 
 void* LTScene_CreateMirror(unsigned int nType,
                            const float* pPos3, const float* pQuat4,
-                           unsigned int nFlags, const char* pFilename)
+                           unsigned int nFlags, const char* pFilename, bool bWorldModelOK)
 {
     LTSceneCreateInfo info;
+    info.m_bWorldModelOK = bWorldModelOK;
     info.m_nType = nType;
     info.m_sFilename = pFilename ? pFilename : "";
 
@@ -1822,7 +1834,18 @@ bool LTScene_GetGroundContact(void* hObj, float* pNormal3, float* pPoint3, unsig
     const float to[3]   = { p->m_Pos[0], fBottom - 24.0f, p->m_Pos[2] };
     float pt[3], n[3], t;
     unsigned int nPoly = 0;
-    if (!LTGetWorldCollide()->RaySegment(from, to, pt, n, &t, &nPoly)) return false;
+    // ⚠️ A MOVING BRUSH HAS POLYGONS TOO -- a Breakable's plank, a lift's floor.
+    // They come as loose triangles and answered "polygon 0", so the game did
+    // not know what the player stood on: no Breakable gave way under someone
+    // standing still on it (PlayerObj.cpp:4266), and a lift's floor had no
+    // surface type. LT_NODOORGROUND=1 = the old answer (says so).
+    static const bool s_bNoDoor = []() {
+        const bool b = (getenv("LT_NODOORGROUND") != 0);
+        if (b) { printf("[PHYS] LT_NODOORGROUND=1 -- standing on a moving brush reports no polygon (old)\n"); fflush(stdout); }
+        return b; }();
+    unsigned int nDoorPoly = 0;
+    if (!LTGetWorldCollide()->RaySegment(from, to, pt, n, &t, &nPoly, &nDoorPoly)) return false;
+    if (!nPoly && !s_bNoDoor) nPoly = nDoorPoly;
     for (int k = 0; k < 3; ++k) { if (pNormal3) pNormal3[k] = n[k]; if (pPoint3) pPoint3[k] = pt[k]; }
     if (pPoly) *pPoly = nPoly;
     return true;
@@ -2154,7 +2177,23 @@ unsigned int LTScene_GetObjectFlags(void* hObj)
 void LTScene_SetObjectFlags(void* hObj, unsigned int nFlags)
 {
     LTSceneObject* p = Obj((HLOCALOBJ)hObj);
-    if (p) p->m_Flags = nFlags;
+    if (p) { p->m_Flags = nFlags; p->m_bGameFlags = true; }
+}
+
+bool LTScene_GetGameFlags(void* hObj, unsigned int* pFlags)
+{
+    const LTSceneObject* p = Obj((HLOCALOBJ)hObj);
+    if (!p || !p->m_bGameFlags) return false;
+    *pFlags = p->m_Flags;
+    return true;
+}
+
+bool LTScene_GetGameColor(void* hObj, float* pRGBA4)
+{
+    const LTSceneObject* p = Obj((HLOCALOBJ)hObj);
+    if (!p || !p->m_bGameColor) return false;
+    for (int k = 0; k < 4; ++k) pRGBA4[k] = p->m_Color[k];
+    return true;
 }
 
 bool LTScene_SFXDelivered(void* hObj)
@@ -2871,6 +2910,23 @@ static void SC_SetObjectColor(HLOCALOBJ hObj, float r, float g, float b, float a
     LTSceneObject* p = Obj(hObj);
     if (!p) return;
     p->m_Color[0] = r; p->m_Color[1] = g; p->m_Color[2] = b; p->m_Color[3] = a;
+    p->m_bGameColor = true;
+}
+
+// Where the sky box is (iltclient.h:726): the lens flares subtract its centre
+// from their own position to know which way in the sky they are. Zeroed when
+// there is none -- the game never looks at the return value.
+static LTRESULT SC_GetSkyDef(SkyDef* pDef)
+{
+    LTIMPL("ILTClient::GetSkyDef");
+    if (!pDef) return LT_ERROR;
+    float v[4][3] = { { 0 } };
+    const bool bOK = LTWorldScene_IsLoaded() && LTGetWorldScene()->GetSkyDef(v[0], v[1], v[2], v[3]);
+    pDef->m_Min.Init(v[0][0], v[0][1], v[0][2]);
+    pDef->m_Max.Init(v[1][0], v[1][1], v[1][2]);
+    pDef->m_ViewMin.Init(v[2][0], v[2][1], v[2][2]);
+    pDef->m_ViewMax.Init(v[3][0], v[3][1], v[3][2]);
+    return bOK ? LT_OK : LT_NOTINWORLD;
 }
 
 // ⚠️ WAS A STUB THAT WROTE NOTHING, and 17 ClientShellDLL files read it --
@@ -4033,6 +4089,10 @@ public:
         // The game's model hook is asked about this object by its own handle (5fm).
         out.m_hHookObj  = (void*)p;
         out.m_nObjFlags = p->m_Flags;
+        out.m_pSun4       = p->m_Sun;
+        out.m_bSunFollows = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
+        out.m_fRadius     = sqrtf(p->m_Dims[0]*p->m_Dims[0] + p->m_Dims[1]*p->m_Dims[1]
+                                  + p->m_Dims[2]*p->m_Dims[2]) + 0.1f;
 
         if (!out.m_bReallyClose)
         {
@@ -4264,7 +4324,12 @@ static LTRESULT SC_RenderCamera(HLOCALOBJ hCamera)
         // field is kept and the vertical one grows instead.
         float fFovScene = fFovY;
         {
-            const float fSurf = (float)dest.m_Width / (float)(dest.m_Height > 0 ? dest.m_Height : 1);
+            // The chosen mode's shape, not the surface's: the surface follows
+            // the output (E-024), and the view must not change with that.
+            float fSurf = (float)dest.m_Width / (float)(dest.m_Height > 0 ? dest.m_Height : 1);
+            RMode mode;
+            if (LTGetNullRender()->GetMode(&mode) && mode.m_Width && mode.m_Height)
+                fSurf = (float)mode.m_Width / (float)mode.m_Height;
             const float fOut  = (float)rect[2] / (float)(rect[3] > 0 ? rect[3] : 1);
             if (fOut > 0.0f && fOut < fSurf * 0.999f)
                 fFovScene = 2.0f * atanf(tanf(fFovY * 0.5f) * fSurf / fOut);
@@ -4349,6 +4414,7 @@ static LTRESULT SC_StartGame(StartGameRequest* pRequest)
 
     LTSession_SetGameMode(pRequest->m_Type);
     LTSession_SetConnected(true);
+    LTServerHost_NewSession();
     return LT_OK;
 }
 
@@ -4437,6 +4503,7 @@ void LTScene_Wire(ILTClient* p)
     p->SetObjectScale          = SC_SetObjectScale;
     p->SetObjectColor          = SC_SetObjectColor;
     p->GetObjectColor          = SC_GetObjectColor;
+    p->GetSkyDef               = SC_GetSkyDef;
     p->SetLightColor           = SC_SetLightColor;
     p->GetLightColor           = SC_GetLightColor;
     p->SetLightRadius          = SC_SetLightRadius;
