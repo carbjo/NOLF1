@@ -167,10 +167,38 @@ void LTCompat_SetTickSource(DWORD (*pfn)(void))
     g_pfnTickSource = pfn;
 }
 
+static uint64_t MonotonicMs(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+// Set before main(), so no thread can see it unset.
+static uint64_t g_nTickBase = 0;
+__attribute__((constructor)) static void TickBaseInit(void) { g_nTickBase = MonotonicMs(); }
+
 DWORD GetTickCount(void)
 {
     struct timeval tv;
+    static int s_nOld = -1;
     if (g_pfnTickSource) return g_pfnTickSource();
+
+    // ⚠️ COUNTED FROM THE GAME'S START, NOT FROM 1970. CWinUtil::GetTime() is
+    // `(float)GetTickCount() / 1000.0f`, and a float holds whole milliseconds
+    // only up to 2^24 of them (4.6 hours). Win32 counts from the machine's
+    // start; this counted calendar time mod 2^32, up to 4.3 billion, where a
+    // float moves in steps of 256 ms: every interface effect (the menus'
+    // flower and pinwheel) stood still for 15 frames and then jumped. The
+    // clock is monotonic, so setting the time of day does not turn them either.
+    // LT_OLDTICKS=1 = calendar time, as before (says so).
+    if (s_nOld < 0)
+    {
+        s_nOld = getenv("LT_OLDTICKS") != NULL;
+        if (s_nOld) { printf("[COMPAT] LT_OLDTICKS=1 -- GetTickCount counts calendar time (old)\n"); fflush(stdout); }
+    }
+    if (!s_nOld) return (DWORD)((MonotonicMs() - g_nTickBase) & 0xffffffffu);
+
     gettimeofday(&tv, NULL);
     // Wraps at 2^32 ms just as Win32 does. Code comparing tick deltas with
     // unsigned arithmetic stays correct across the wrap; code that casts the
