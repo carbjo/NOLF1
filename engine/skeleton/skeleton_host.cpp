@@ -4478,6 +4478,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                 else
                 {
                     LTHost_UpdateFog();
+                    LTGetNullRender()->FollowOutput();
                     pShell->Update();
 
                     // ⚠️ THE PARTICLES MOVE AFTER THE SHELL'S UPDATE, where the

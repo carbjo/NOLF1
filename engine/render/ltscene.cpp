@@ -4324,7 +4324,12 @@ static LTRESULT SC_RenderCamera(HLOCALOBJ hCamera)
         // field is kept and the vertical one grows instead.
         float fFovScene = fFovY;
         {
-            const float fSurf = (float)dest.m_Width / (float)(dest.m_Height > 0 ? dest.m_Height : 1);
+            // The chosen mode's shape, not the surface's: the surface follows
+            // the output (E-024), and the view must not change with that.
+            float fSurf = (float)dest.m_Width / (float)(dest.m_Height > 0 ? dest.m_Height : 1);
+            RMode mode;
+            if (LTGetNullRender()->GetMode(&mode) && mode.m_Width && mode.m_Height)
+                fSurf = (float)mode.m_Width / (float)mode.m_Height;
             const float fOut  = (float)rect[2] / (float)(rect[3] > 0 ? rect[3] : 1);
             if (fOut > 0.0f && fOut < fSurf * 0.999f)
                 fFovScene = 2.0f * atanf(tanf(fFovY * 0.5f) * fSurf / fOut);

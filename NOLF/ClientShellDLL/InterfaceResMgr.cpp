@@ -559,6 +559,18 @@ void CInterfaceResMgr::ScreenDimsChanged()
 	RMode currentMode;
     g_pLTClient->GetRenderMode(&currentMode);
 
+	// PORT-BEHAVIOUR: laid out to the surface it is drawn on. On Windows that
+	// is the display mode's size; the port keeps it at a size of the time and
+	// scales it up when a larger mode is chosen (DEVIATIONS.md E-024).
+	uint32 nSurfW = 0, nSurfH = 0;
+	HSURFACE hScreen = g_pLTClient->GetScreenSurface();
+	if (hScreen) g_pLTClient->GetSurfaceDims(hScreen, &nSurfW, &nSurfH);
+	if (nSurfW && nSurfH)
+	{
+		currentMode.m_Width = nSurfW;
+		currentMode.m_Height = nSurfH;
+	}
+
 	m_Offset.x = (int)(currentMode.m_Width - 640) / 2;
 	m_Offset.y = (int)(currentMode.m_Height - USABLE_HEIGHT_I) / 2;
 

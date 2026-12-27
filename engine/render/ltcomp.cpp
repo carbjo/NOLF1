@@ -174,6 +174,22 @@ bool LTComp_OutputSize(int* pW, int* pH)
 }
 
 
+bool LTComp_OutputShape(float* pAspect)
+{
+    // ⚠️ Not LTComp_OutputSize alone: with a window it falls back to the
+    // headless size until the window's layer exists.
+    if (!LTComp_Active()) return false;
+    int w = 0, h = 0;
+    if (g_fnSize ? !g_fnSize(&w, &h) : !LTComp_OutputSize(&w, &h)) return false;
+    if (w <= 0 || h <= 0) return false;
+    *pAspect = (float)w / (float)h;
+    return true;
+}
+
+
+bool LTComp_InGame() { return g_nCamFrame != 0 && (g_nFrame - g_nCamFrame) <= 1; }
+
+
 void LTComp_SceneRect(int nSurfW, int nSurfH, const int* pSurfRect4, int* pOutRect4)
 {
     int ow = 0, oh = 0;
@@ -251,8 +267,7 @@ LTCompMap LTComp_CurrentMap(int nSurfW, int nSurfH)
     // ⚠️ IN-GAME FOR ONE FRAME AFTER THE LAST CAMERA, not only the frame it
     // drew in: a single frame the game skips its RenderCamera must not jump
     // the picture into the zoomed menu box and back.
-    const bool bInGame = g_nCamFrame != 0 && (g_nFrame - g_nCamFrame) <= 1;
-    if (bInGame)
+    if (LTComp_InGame())
     {
         Fit(0.0f, 0.0f, (float)nSurfW, (float)nSurfH, ow, oh, m);
         m.m_bScene = true;

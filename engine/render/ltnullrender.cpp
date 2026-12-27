@@ -187,6 +187,51 @@ static bool LTScreen_Wanted(uint32* pW, uint32* pH)
     return true;
 }
 
+// ⚠️ THE INTERFACE'S SURFACE IS NOT THE CHOSEN RESOLUTION (DEVIATIONS E-024).
+// NOLF draws its HUD in screen pixels, so at a modern display's own size it is
+// tiny: 1117 lines on a MacBook Pro, where the players of 2000 had 480 to 768.
+// Under the compositor the 3D is drawn at the output's pixels whatever this
+// surface measures, so the surface can stay at a size of the time -- 600 lines,
+// 800x600's -- in the shape of the mode, and is scaled up at present. The mode
+// itself (GetRenderMode, Options > Display) stays what the player chose. A mode
+// of fewer lines keeps them, and it is never narrower than the 640 the menus
+// need.
+//
+// ⚠️ IN THE SHAPE OF THE OUTPUT, not of the mode. The 3D fills an output of any
+// shape, but the surface is fitted inside it at its own proportions -- so with
+// 2560x1440 chosen on a MacBook's 1728x1117 the HUD sat in a 16:9 box in the
+// middle, health and ammo a strip too high, and with a 4:3 mode it stood in
+// from the sides (and a cinematic's black bars did not reach the edges). The
+// output's shape is only known once there is a window, and it changes with
+// full screen: FollowOutput below.
+// Without the compositor the 3D is in this surface too: no change there.
+// LT_HUDLINES=<n> = another height, 0 = the chosen resolution (old; says so).
+static void LTScreen_InterfaceSize(uint32 w, uint32 h, uint32* pW, uint32* pH)
+{
+    static const int s_nLines = []() {
+        const char* p = getenv("LT_HUDLINES");
+        if (!p || !p[0]) return 600;
+        int n = atoi(p);
+        if (n <= 0) { printf("[LTRENDER] LT_HUDLINES=0 -- the HUD is drawn in the chosen resolution's pixels (old)\n"); n = 0; }
+        else { if (n < 480) n = 480; printf("[LTRENDER] LT_HUDLINES -- the HUD is laid out %d lines high\n", n); }
+        fflush(stdout);
+        return n; }();
+    *pW = w; *pH = h;
+    if (!s_nLines || !LTComp_Wanted() || !w || !h) return;
+    double a = (double)w / (double)h;
+    float o = 0.0f;
+    // Within 1% is the same shape: the fit stretches it (ltcomp.cpp, Fit).
+    const bool bOther = h >= 480 && LTComp_OutputShape(&o) && o > 0.5f && o < 4.0f
+                     && fabs((double)o / a - 1.0) >= 0.01;
+    if (!bOther && h <= (uint32)s_nLines) return;
+    if (bOther) a = (double)o;
+    double fH = h < (uint32)s_nLines ? (double)h : (double)s_nLines, fW = fH * a;
+    if (fW < 640.0) { fW = 640.0; fH = fW / a; }
+    if (!bOther && fW >= (double)w) return;
+    *pW = (uint32)(fW / 2.0 + 0.5) * 2;
+    *pH = (uint32)(fH + 0.5);
+}
+
 // ⚠️ A SIZE CHOSEN IN THE GAME IS THE LAUNCHER'S NEXT "Window size" (5dw).
 // The launcher passes its size as LT_SCREEN at every start, and that wins at
 // startup -- so without this the choice would last one session. Written to
@@ -299,22 +344,51 @@ bool CLTNullRender::SetMode(const RMode* pMode)
     // A mode change resizes the screen surface. Doing this here rather than
     // lazily means GetScreenSurface can never hand back dimensions from the
     // previous mode.
-    if (m_pScreen)
-    {
-        m_pScreen->m_Width  = m_Mode.m_Width;
-        m_pScreen->m_Height = m_Mode.m_Height;
-        // ⚠️ The BUFFER has to follow the dimensions. Resizing one without the
-        // other is a heap overflow on the next blit, and it would only fire
-        // when someone changed resolution.
-        m_pScreen->m_RGBA.assign((size_t)m_Mode.m_Width * m_Mode.m_Height * 4, 0);
-        if (!m_pScreen->m_RGBA2.empty()) m_pScreen->m_RGBA2.assign(m_pScreen->m_RGBA.size(), 0);
-    }
+    uint32 nSurfW = 0, nSurfH = 0;
+    LTScreen_InterfaceSize(m_Mode.m_Width, m_Mode.m_Height, &nSurfW, &nSurfH);
+    ResizeScreen(nSurfW, nSurfH);
 
     LTRecord_Event("mode", "set %ux%ux%u hw=%d %s",
                    m_Mode.m_Width, m_Mode.m_Height, m_Mode.m_BitDepth,
                    (int)m_Mode.m_bHardware,
                    m_Mode.m_RenderDLL[0] ? m_Mode.m_RenderDLL : "(none)");
     return true;
+}
+
+void CLTNullRender::ResizeScreen(uint32 w, uint32 h)
+{
+    if (w != m_Mode.m_Width || h != m_Mode.m_Height)
+    {
+        static uint32 s_LastW = 0, s_LastH = 0;
+        if (w != s_LastW || h != s_LastH)
+        {
+            s_LastW = w; s_LastH = h;
+            printf("[LTRENDER] %ux%u: the interface is laid out at %ux%u and scaled to fit\n",
+                   m_Mode.m_Width, m_Mode.m_Height, w, h);
+            fflush(stdout);
+        }
+    }
+    if (!m_pScreen) return;
+    m_pScreen->m_Width  = w;
+    m_pScreen->m_Height = h;
+    // ⚠️ The BUFFER has to follow the dimensions. Resizing one without the
+    // other is a heap overflow on the next blit, and it would only fire
+    // when someone changed resolution.
+    m_pScreen->m_RGBA.assign((size_t)w * h * 4, 0);
+    if (!m_pScreen->m_RGBA2.empty()) m_pScreen->m_RGBA2.assign(m_pScreen->m_RGBA.size(), 0);
+}
+
+// ⚠️ ONLY WHILE THE WORLD IS BEING DRAWN. A menu's 3D objects are placed for
+// the surface's width when the page is built, so resizing under an open page
+// would leave them the wrong size -- and a menu does not need it, its 640x480
+// box is zoomed to the output whatever the surface's shape. The game sees the
+// new size at the start of its update (CGameClientShell::Update).
+void CLTNullRender::FollowOutput()
+{
+    if (!m_bModeSet || !m_pScreen || !LTComp_InGame()) return;
+    uint32 w = 0, h = 0;
+    LTScreen_InterfaceSize(m_Mode.m_Width, m_Mode.m_Height, &w, &h);
+    if (w != m_pScreen->m_Width || h != m_pScreen->m_Height) ResizeScreen(w, h);
 }
 
 bool CLTNullRender::GetMode(RMode* pMode) const
@@ -661,7 +735,9 @@ HSURFACE CLTNullRender::GetScreenSurface()
         // entry 2) -- so this refusal is on a hot path and has to be correct.
         if (!m_bModeSet) return 0;
 
-        m_pScreen = (Surface*)CreateSurface(m_Mode.m_Width, m_Mode.m_Height, "screen");
+        uint32 w = 0, h = 0;
+        LTScreen_InterfaceSize(m_Mode.m_Width, m_Mode.m_Height, &w, &h);
+        m_pScreen = (Surface*)CreateSurface(w, h, "screen");
         if (m_pScreen) m_pScreen->m_bScreen = true;
     }
     return (HSURFACE)m_pScreen;

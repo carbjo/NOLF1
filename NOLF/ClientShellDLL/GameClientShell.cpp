@@ -1607,6 +1607,18 @@ void CGameClientShell::Update()
 		return;
 	}
 
+	// PORT-BEHAVIOUR: the interface's surface follows the shape of the window,
+	// which full screen changes at any time (DEVIATIONS.md E-024). The same
+	// steps as after a mode change (CGameSettings::ImplementRendererSetting).
+	uint32 nSurfW = 0, nSurfH = 0;
+	g_pLTClient->GetSurfaceDims(g_pLTClient->GetScreenSurface(), &nSurfW, &nSurfH);
+	if (nSurfW && nSurfH && (nSurfW != g_pInterfaceResMgr->GetScreenWidth() ||
+	                         nSurfH != g_pInterfaceResMgr->GetScreenHeight()))
+	{
+		g_pLTClient->SetCameraRect(m_hCamera, LTFALSE, 0, 0, (int)nSurfW, (int)nSurfH);
+		m_InterfaceMgr.ScreenDimsChanged();
+	}
+
 	// Set up the time for this frame...
     m_fFrameTime = g_pLTClient->GetFrameTime();
 	if (m_fFrameTime > MAX_FRAME_DELTA)
