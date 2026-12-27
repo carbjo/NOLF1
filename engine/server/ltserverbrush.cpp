@@ -68,6 +68,7 @@ namespace
     struct HitBrush
     {
         const SRec*         m_pRec;
+        unsigned int        m_nModel;       // its world model
         int                 m_nMovable;     // index into g_Brushes, or -1
         std::vector<float>  m_Tris;
         std::vector<unsigned int> m_TriPoly;    // LTWorldPolyId per triangle
@@ -288,6 +289,7 @@ namespace
         if (g_HitIndex.count(p)) return;
         HitBrush hb;
         hb.m_pRec = p;
+        hb.m_nModel = (unsigned int)nModel;
         hb.m_nMovable = -1;
         hb.m_nConvex = -1;
         for (size_t q = 0; q < W.m_Polys.size(); ++q)
@@ -699,6 +701,7 @@ void LTServerBrush_Update()
     g_Dyn.clear();
     std::vector<void*> dynOwner;    // one per g_Dyn triangle: whose door (5dp)
     std::vector<unsigned int> dynPoly;  // ...and which of its polygons (5dq)
+    std::vector<unsigned int> dynRayPoly;   // one per dynRay triangle
     std::vector<float> dynRay;      // the same, less what rays pass through (E-008)
     g_nMoved = 0;
     g_MovedNow.clear();
@@ -770,6 +773,7 @@ void LTServerBrush_Update()
                 }
                 g_Dyn.push_back(o[0]); g_Dyn.push_back(o[1]); g_Dyn.push_back(o[2]);
             }
+            if (bRays && ((t / 3) % 3) == 0) dynRayPoly.push_back(t / 9 < b.m_TriPoly.size() ? b.m_TriPoly[t / 9] : 0u);
             if (bRays) { dynRay.push_back(o[0]); dynRay.push_back(o[1]); dynRay.push_back(o[2]); }
         }
         if (s_bRestTrace)
@@ -788,7 +792,7 @@ void LTServerBrush_Update()
     {
         LTGetWorldCollide()->SetDynamic(g_Dyn);
         LTGetWorldCollide()->SetDynamicOwners(dynOwner, dynPoly);
-        LTGetWorldCollide()->SetDynamicRay(dynRay);
+        LTGetWorldCollide()->SetDynamicRay(dynRay, dynRayPoly);
     }
     g_bDynLive = true;
 }
@@ -1170,6 +1174,33 @@ int LTServerBrush_BoxTouches(const void* hRec, const float* pMin3, const float* 
 }
 
 const ILTWorldModelXform* LTServerBrush_Xform() { return &g_Xform; }
+// The live object made from world model nModel, or null.
+void* LTServerBrush_ObjectOf(unsigned int nModel)
+{
+    for (size_t i = 0; i < g_HitBrushes.size(); ++i)
+    {
+        const HitBrush& hb = g_HitBrushes[i];
+        if (hb.m_nModel != nModel) continue;
+        // The records are only as good as the object list: one removed since
+        // has nothing standing on it.
+        const unsigned int n = LTServerHost_ObjectCount();
+        for (unsigned int k = 0; k < n; ++k)
+        {
+            void* h = LTServerHost_ObjectAt(k);
+            if (h && CLTServerObjects::FromHandle(h) == hb.m_pRec) return h;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// Did this world model belong to an object when the level was made?
+bool LTServerBrush_IsObjectModel(const std::string& sName)
+{
+    return g_BrushObjects.count(Upper(sName)) != 0;
+}
+
+
 unsigned int LTServerBrush_Count()      { return (unsigned int)g_Brushes.size(); }
 unsigned int LTServerBrush_MovedCount() { return g_nMoved; }
 

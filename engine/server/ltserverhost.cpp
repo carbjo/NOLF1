@@ -4950,6 +4950,35 @@ namespace
             return LT_OK;
         }
 
+        // ⚠️ WHOSE POLYGON IS THIS? The client reports the polygon the player
+        // stands on with every move, and the server breaks the Breakable it
+        // belongs to (PlayerObj.cpp:4269) -- the way a plank gives way under
+        // someone standing still on it. A stub answered LT_ERROR, so only
+        // those that happened to get a touch message broke; the rest of the
+        // campaign's TouchActivate breakables carried her forever.
+        // The original (nolfsrc servermessage.cpp:637) goes from the polygon
+        // to its world model to the object made from it. The main world has a
+        // record of its own here, as for a ray (LTHost_WorldRecord).
+        // LT_NOHPOLYOBJECT=1 = the stub (says so).
+        LTRESULT GetHPolyObject(const HPOLY hPoly, HOBJECT& hObject) override
+        {
+            LTIMPL("ILTServer::GetHPolyObject");
+            static const bool s_bOld = []() {
+                const bool b = (getenv("LT_NOHPOLYOBJECT") != 0);
+                if (b) { printf("[HOST] LT_NOHPOLYOBJECT=1 -- the server does not say whose polygon it is (old)\n"); fflush(stdout); }
+                return b; }();
+            if (s_bOld) return LTStub_ILTServer::GetHPolyObject(hPoly, hObject);
+            hObject = LTNULL;                   // written on every path
+            unsigned int nModel = 0, nPoly = 0;
+            CLTWorldScene* pScene = LTGetWorldScene();
+            if (hPoly == INVALID_HPOLY || !pScene || !LTWorldPolyDecode((unsigned int)hPoly, &nModel, &nPoly)) return LT_NOTFOUND;
+            const std::vector<LTWorldModelHeader>& mdl = pScene->GetWorld().GetModels();
+            if (nModel >= mdl.size()) return LT_NOTFOUND;
+            hObject = (HOBJECT)LTServerBrush_ObjectOf(nModel);
+            if (!hObject && !LTServerBrush_IsObjectModel(mdl[nModel].m_sName)) hObject = (HOBJECT)LTHost_WorldRecord();
+            return hObject ? LT_OK : LT_NOTFOUND;
+        }
+
         LTRESULT GetPolyTextureFlags(HPOLY hPoly, uint32* pFlags) override
         {
             LTIMPL("ILTServer::GetPolyTextureFlags");

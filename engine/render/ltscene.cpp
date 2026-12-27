@@ -1834,7 +1834,18 @@ bool LTScene_GetGroundContact(void* hObj, float* pNormal3, float* pPoint3, unsig
     const float to[3]   = { p->m_Pos[0], fBottom - 24.0f, p->m_Pos[2] };
     float pt[3], n[3], t;
     unsigned int nPoly = 0;
-    if (!LTGetWorldCollide()->RaySegment(from, to, pt, n, &t, &nPoly)) return false;
+    // ⚠️ A MOVING BRUSH HAS POLYGONS TOO -- a Breakable's plank, a lift's floor.
+    // They come as loose triangles and answered "polygon 0", so the game did
+    // not know what the player stood on: no Breakable gave way under someone
+    // standing still on it (PlayerObj.cpp:4266), and a lift's floor had no
+    // surface type. LT_NODOORGROUND=1 = the old answer (says so).
+    static const bool s_bNoDoor = []() {
+        const bool b = (getenv("LT_NODOORGROUND") != 0);
+        if (b) { printf("[PHYS] LT_NODOORGROUND=1 -- standing on a moving brush reports no polygon (old)\n"); fflush(stdout); }
+        return b; }();
+    unsigned int nDoorPoly = 0;
+    if (!LTGetWorldCollide()->RaySegment(from, to, pt, n, &t, &nPoly, &nDoorPoly)) return false;
+    if (!nPoly && !s_bNoDoor) nPoly = nDoorPoly;
     for (int k = 0; k < 3; ++k) { if (pNormal3) pNormal3[k] = n[k]; if (pPoint3) pPoint3[k] = pt[k]; }
     if (pPoly) *pPoly = nPoly;
     return true;

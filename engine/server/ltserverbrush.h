@@ -26,6 +26,8 @@
 #ifndef __LT_SERVER_BRUSH_H__
 #define __LT_SERVER_BRUSH_H__
 
+#include <string>
+
 class CLTWorld;
 class ILTWorldModelXform;
 
@@ -68,6 +70,11 @@ int LTServerBrush_RayTest(const void* hRec, const float* pFrom3, const float* pT
 // tested face by face (*pbExact = true), concave ones by their bounding box.
 // For volumes (containers) -- see the .cpp and HANDOVER 5fj.
 int LTServerBrush_BoxTouches(const void* hRec, const float* pMin3, const float* pMax3, bool* pbExact = 0);
+
+// The live object made from a world model (null: removed, or none), and whether
+// the model belonged to one when the level was made. For GetHPolyObject.
+void* LTServerBrush_ObjectOf(unsigned int nModel);
+bool LTServerBrush_IsObjectModel(const std::string& sName);
 
 unsigned int LTServerBrush_Count();
 unsigned int LTServerBrush_MovedCount();

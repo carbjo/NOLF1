@@ -7,7 +7,6 @@
 # src/modern/render/docs/world.md.
 
 # ---- real gaps: the game plays differently ----
-call:ILTServer::GetHPolyObject      todo  a Breakable you stand on never breaks (PlayerObj.cpp:4269); 133 of them in 22 levels. Read in the code, not tried in the game
 call:ILTServer::FindWorldModelObjectIntersections  todo  a rotating door cannot tell that it would swing into the player (RotatingDoor.cpp:480). Read, not tried
 call:ILTClient::IsDone              todo  the client never learns that a line of dialogue has ended, so its subtitle is not cleared (CharacterFX.cpp:659). Read, not tried
 call:ILTClient::GetLocalClientID    todo  WeaponFX.cpp:283 uses the number without checking the error, so "did the player fire this?" is answered from an unset variable. Read, not tried
