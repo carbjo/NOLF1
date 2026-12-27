@@ -280,6 +280,79 @@ void LTServerBrush_Reset()
 }
 
 
+namespace
+{
+    // One brush object's geometry for rays: every polygon but sky portals.
+    void RegisterHitBrush(const LTWorldModelHeader& W, size_t nModel, const SRec* p)
+    {
+        if (g_HitIndex.count(p)) return;
+        HitBrush hb;
+        hb.m_pRec = p;
+        hb.m_nMovable = -1;
+        hb.m_nConvex = -1;
+        for (size_t q = 0; q < W.m_Polys.size(); ++q)
+        {
+            const LTWorldPoly& po = W.m_Polys[q];
+            if (po.m_Verts.size() < 3 || po.m_nSurface >= W.m_Surfaces.size()) continue;
+            if (W.m_Surfaces[po.m_nSurface].m_nFlags & (1u << 4)) continue;     // SURF_SKY
+            for (size_t k = 1; k + 1 < po.m_Verts.size(); ++k)
+            {
+                const unsigned short idx[3] = { po.m_Verts[0].m_nPoint,
+                                                po.m_Verts[k].m_nPoint,
+                                                po.m_Verts[k+1].m_nPoint };
+                if (idx[0] >= W.m_Points.size() || idx[1] >= W.m_Points.size()
+                    || idx[2] >= W.m_Points.size()) continue;
+                hb.m_TriPoly.push_back(LTWorldPolyId((unsigned)nModel, (unsigned)q));
+                for (int v = 0; v < 3; ++v)
+                    for (int c = 0; c < 3; ++c)
+                        hb.m_Tris.push_back(W.m_Points[idx[v]].m_Pos[c]);
+            }
+        }
+        if (hb.m_Tris.empty()) return;
+        for (int k = 0; k < 3; ++k) { hb.m_Box[k] = 1e30f; hb.m_Box[3+k] = -1e30f; }
+        for (size_t t = 0; t + 2 < hb.m_Tris.size(); t += 3)
+            for (int k = 0; k < 3; ++k)
+            {
+                if (hb.m_Tris[t+k] < hb.m_Box[k])   hb.m_Box[k]   = hb.m_Tris[t+k];
+                if (hb.m_Tris[t+k] > hb.m_Box[3+k]) hb.m_Box[3+k] = hb.m_Tris[t+k];
+            }
+        g_HitIndex[p] = g_HitBrushes.size();
+        g_HitBrushes.push_back(hb);
+    }
+}
+
+// ⚠️ A BRUSH OBJECT IS THERE FOR RAYS FROM THE MOMENT IT IS MADE, as in the
+// original, whose world model exists before the object's first message.
+// LTServerBrush_Build runs when EVERY object has had its MID_INITIALUPDATE, so
+// a ray cast from there found no geometry, fell back to the bounding box and
+// came back without a polygon. The game asks exactly then what a breakable
+// brush is made of (CDestructibleModel::SetSurfaceType: a ray at itself, then
+// the polygon's surface): 6,061 brushes of the campaign got no material.
+// Build starts over with the complete list. LT_LATEBRUSHRAYS=1 = old (says so).
+static bool LateBrushRays()
+{
+    static const bool s_bLate = []() {
+        const bool b = (getenv("LT_LATEBRUSHRAYS") != 0);
+        if (b) { printf("[BRUSH] LT_LATEBRUSHRAYS=1 -- brushes have no geometry for rays until the whole level is made (old)\n"); fflush(stdout); }
+        return b || getenv("LT_NOBRUSH") != 0; }();
+    return s_bLate;
+}
+
+// ⚠️ THE GRID KEEPS EVERY BRUSH, made or not: it is built from the whole level
+// first, so a few hundred of those rays stop on a brush whose object comes
+// later. Leaving such brushes out until they are made was tried and is WRONG --
+// 125 characters and mines of the campaign fell through the ground they stand
+// on (M01S04's terrain is a brush object made after its guards).
+void LTServerBrush_ObjectMade(const CLTWorld& world, unsigned int nModel, const void* hRec)
+{
+    if (LateBrushRays() || !hRec || nModel >= world.GetModels().size()) return;
+    const SRec* p = (const SRec*)hRec;
+    const LTWorldModelHeader& W = world.GetModels()[nModel];
+    g_HitIndex.erase(hRec);     // a record made where a removed one was
+    if (W.m_bBodyParsed) RegisterHitBrush(W, nModel, p);
+}
+
+
 void LTServerBrush_Build(const CLTWorld& world)
 {
     LTServerBrush_Reset();
@@ -363,43 +436,7 @@ void LTServerBrush_Build(const CLTWorld& world)
         if (!p) continue;
         g_BrushObjects[Upper(W.m_sName)] = W.m_sName;
 
-        // Its geometry for rays: every polygon but sky portals.
-        {
-            HitBrush hb;
-            hb.m_pRec = p;
-            hb.m_nMovable = -1;
-            hb.m_nConvex = -1;
-            for (size_t q = 0; q < W.m_Polys.size(); ++q)
-            {
-                const LTWorldPoly& po = W.m_Polys[q];
-                if (po.m_Verts.size() < 3 || po.m_nSurface >= W.m_Surfaces.size()) continue;
-                if (W.m_Surfaces[po.m_nSurface].m_nFlags & (1u << 4)) continue;     // SURF_SKY
-                for (size_t k = 1; k + 1 < po.m_Verts.size(); ++k)
-                {
-                    const unsigned short idx[3] = { po.m_Verts[0].m_nPoint,
-                                                    po.m_Verts[k].m_nPoint,
-                                                    po.m_Verts[k+1].m_nPoint };
-                    if (idx[0] >= W.m_Points.size() || idx[1] >= W.m_Points.size()
-                        || idx[2] >= W.m_Points.size()) continue;
-                    hb.m_TriPoly.push_back(LTWorldPolyId((unsigned)i, (unsigned)q));
-                    for (int v = 0; v < 3; ++v)
-                        for (int c = 0; c < 3; ++c)
-                            hb.m_Tris.push_back(W.m_Points[idx[v]].m_Pos[c]);
-                }
-            }
-            if (!hb.m_Tris.empty())
-            {
-                for (int k = 0; k < 3; ++k) { hb.m_Box[k] = 1e30f; hb.m_Box[3+k] = -1e30f; }
-                for (size_t t = 0; t + 2 < hb.m_Tris.size(); t += 3)
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        if (hb.m_Tris[t+k] < hb.m_Box[k])   hb.m_Box[k]   = hb.m_Tris[t+k];
-                        if (hb.m_Tris[t+k] > hb.m_Box[3+k]) hb.m_Box[3+k] = hb.m_Tris[t+k];
-                    }
-                g_HitIndex[p] = g_HitBrushes.size();
-                g_HitBrushes.push_back(hb);
-            }
-        }
+        RegisterHitBrush(W, i, p);
 
         // ⚠️ A BRUSH OBJECT WITHOUT FLAG_SOLID DOES NOT BLOCK. Volume brushes
         // carry SURF_SOLID on their faces (it is how the editor made them),

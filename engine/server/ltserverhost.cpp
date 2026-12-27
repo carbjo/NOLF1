@@ -414,6 +414,7 @@ namespace
     LTRESULT LTHost_RemoveAttachment(HATTACHMENT hAttachment);
     LTRESULT LTHost_FindAttachment(HOBJECT hParent, HOBJECT hChild, HATTACHMENT* pAttachment);
     void     LTHost_ForgetFreedAttachments();
+    LTRESULT LTHost_GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& t, bool bWorldSpace);
 
     LTRESULT LTHost_ServerKillSoundLoop(HLTSOUND h)
     {
@@ -1593,6 +1594,46 @@ namespace
             return LT_ERROR;
         }
 
+        // ⚠️ WAS A STUB, AND THE GAME NEVER LOOKS AT THE RESULT: ILTCSBase::
+        // GetObjectType (iltcsbase.h:208) hands back an unset local, so "is
+        // this a world model?" was answered by whatever the stack held --
+        // wrong 9,408 times of 16,905 over the campaign. It decides what a
+        // breakable object is made of (DestructibleModel.cpp:175), what AI and
+        // bodies may stand on (AIUtils.cpp:210), what stops an explosion
+        // (Explosion.cpp:43), whether a projectile looks at the surface it hit
+        // (Projectile.cpp:545) and whether a door takes a bullet mark
+        // (SurfaceFunctions.cpp:269). The world itself is a world model, as in
+        // the original (LTHost_WorldRecord). LT_OLDOBJTYPE=1 = the stub.
+        LTRESULT GetObjectType(HOBJECT hObj, uint32* type) override
+        {
+            LTIMPL("ILTCommon::GetObjectType (server)");
+            static const bool s_bOld = []() {
+                const bool b = (getenv("LT_OLDOBJTYPE") != 0);
+                if (b) { printf("[HOST] LT_OLDOBJTYPE=1 -- the server's GetObjectType answers nothing (old)\n"); fflush(stdout); }
+                return b; }();
+            if (s_bOld) return LTStub_ILTCommon::GetObjectType(hObj, type);
+            if (!type) return LT_INVALIDPARAMS;
+            *type = OT_NORMAL;                  // written on every path
+            const SRec* p = CLTServerObjects::FromHandle(hObj);
+            if (!p) return LT_INVALIDPARAMS;
+            *type = (uint32)p->m_Type;
+            return LT_OK;
+        }
+
+        // Where an attached object is: the helicopter's gunner and searchlight,
+        // an item let go by a body, the marks already on a door.
+        // LT_NOATTACHXFORM=1 = the stub, which wrote nothing (old).
+        LTRESULT GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& t, LTBOOL bWorldSpace) override
+        {
+            LTIMPL("ILTCommon::GetAttachmentTransform (server)");
+            static const bool s_bOld = []() {
+                const bool b = (getenv("LT_NOATTACHXFORM") != 0);
+                if (b) { printf("[HOST] LT_NOATTACHXFORM=1 -- the server's GetAttachmentTransform answers nothing (old)\n"); fflush(stdout); }
+                return b; }();
+            if (s_bOld) return LTStub_ILTCommon::GetAttachmentTransform(hAttachment, t, bWorldSpace);
+            return LTHost_GetAttachmentTransform(hAttachment, t, bWorldSpace != 0);
+        }
+
         LTRESULT SetObjectFlags(HOBJECT hObj, const ObjFlagType flagType, uint32 dwFlags) override
         {
             LTIMPL("ILTCommon::SetObjectFlags");
@@ -2495,6 +2536,32 @@ namespace
         { LTIMPL("ILTTransform::GetPos (server)"); pos = t.m_Pos; return LT_OK; }
         LTRESULT GetRot(LTransform& t, LTRotation& rot) override
         { LTIMPL("ILTTransform::GetRot (server)"); rot = t.m_Rot; return LT_OK; }
+
+        // diff = inverse(t2) * t1, so that t2 followed by diff is t1 (the
+        // original's 0x004898c0). CServerMark::Setup turns a bullet hole's
+        // place in the world into its place on the door. The product is
+        // FreeAttachTransform's, turned round.
+        LTRESULT Difference(LTransform& diff, LTransform& t1, LTransform& t2) override
+        {
+            LTIMPL("ILTTransform::Difference (server)");
+            float q[4], R[16];
+            LTQ(t2.m_Rot, q);
+            const float z3[3] = { 0.0f, 0.0f, 0.0f };
+            LT3D::FromQuatPos(q, z3, R);
+            const float d[3] = { t1.m_Pos.x - t2.m_Pos.x, t1.m_Pos.y - t2.m_Pos.y, t1.m_Pos.z - t2.m_Pos.z };
+            float a[4], o[4];
+            LTQ(t1.m_Rot, a);
+            const float c[4] = { -q[0], -q[1], -q[2], q[3] };
+            o[3] = c[3]*a[3] - c[0]*a[0] - c[1]*a[1] - c[2]*a[2];
+            o[0] = c[3]*a[0] + c[0]*a[3] + c[1]*a[2] - c[2]*a[1];
+            o[1] = c[3]*a[1] - c[0]*a[2] + c[1]*a[3] + c[2]*a[0];
+            o[2] = c[3]*a[2] + c[0]*a[1] - c[1]*a[0] + c[2]*a[3];
+            diff.m_Pos.Init(R[0]*d[0] + R[4]*d[1] + R[8]*d[2],
+                            R[1]*d[0] + R[5]*d[1] + R[9]*d[2],
+                            R[2]*d[0] + R[6]*d[1] + R[10]*d[2]);
+            LTR(diff.m_Rot, o);
+            return LT_OK;
+        }
     };
     LTHostServerTransform g_ServerTransform;
 
@@ -6267,6 +6334,32 @@ namespace
         pPos[0] = R[3]; pPos[1] = R[7]; pPos[2] = R[11];
         QuatFromRot(R, pQuat);
         return true;
+    }
+
+    // The original's rule (SharedCommonLT::GetAttachmentTransform): the socket's
+    // place when there is one, the parent object's otherwise, times the offset.
+    // Written on every path -- the game reads it whatever comes back.
+    LTRESULT LTHost_GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& t, bool bWorldSpace)
+    {
+        t.m_Pos.Init(0.0f, 0.0f, 0.0f);
+        t.m_Rot.Init();
+        const Attach* a = 0;
+        for (size_t i = 0; i < g_Attach.size() && !a; ++i)
+            if ((HATTACHMENT)g_Attach[i] == hAttachment) a = g_Attach[i];
+        if (!a || !a->pParent || !a->pChild) return LT_INVALIDPARAMS;
+        float p[3], q[4];
+        if (a->sSocket.empty() || !PlaceAttached(a->pChild, p, q)) FreeAttachTransform(a, p, q);
+        t.m_Pos.Init(p[0], p[1], p[2]);
+        t.m_Rot.Init(q[0], q[1], q[2], q[3]);
+        if (!bWorldSpace)
+        {
+            const SRec* P = a->pParent;
+            LTransform world = t, parent;
+            parent.m_Pos.Init(P->m_Pos[0], P->m_Pos[1], P->m_Pos[2]);
+            parent.m_Rot.Init(P->m_Rot[0], P->m_Rot[1], P->m_Rot[2], P->m_Rot[3]);
+            return g_ServerTransform.Difference(t, world, parent);
+        }
+        return LT_OK;
     }
 
     class LTServerDynamicObjects : public ILTWorldDynamicObjects

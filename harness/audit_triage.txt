@@ -13,7 +13,6 @@ call:ILTClient::IsDone              todo  the client never learns that a line of
 call:ILTClient::GetLocalClientID    todo  WeaponFX.cpp:283 uses the number without checking the error, so "did the player fire this?" is answered from an unset variable. Read, not tried
 call:ILTClient::GetPointStatus      todo  debris that leaves the level is not stopped (DebrisFX.cpp:487). Read, not tried
 call:ILTClient::SetSoundPosition    todo  sounds that move (vehicles, projectiles) stay where they began; CLTSoundMgr has the code, nothing connects it. Read, not tried
-call:ILTCommon::GetAttachmentTransform  todo  where the helicopter's gunner and searchlight are is never filled in (AIHelicopter.cpp:532). Read, not tried
 call:ILTServer::CastRay             todo  sprites set "flush with world" are not moved onto the surface (ScaleSprite.cpp:408). Read, not tried
 call:ILTClient::GetAttachments      todo  a fading body's weapon and hat do not fade with it (BodyFX.cpp:161). Read, not tried
 call:ILTServer::Random              todo  small: every map light updates on the same frame (ClientLightFX.cpp:569)
@@ -69,10 +68,8 @@ class:DestructableRotatingDoor  ignore  no such class in the game's source or in
 sfx:SFX_PLAYERVEHICLE_ID   ignore  CPlayerVehicleFX::Update does nothing in this game: its two branches are commented out
 sfx:SFX_MINE_ID            ignore  M01S04 has three sets of mines and removes two at the start; these are the removed ones. (The engine reads the freed mine to find that out: LTServerHost_HandleOf)
 
-call:ILTCommon::GetObjectType        todo  on the server the answer is an unset variable. Tried: 9408 of 16905 answers were wrong about "is this a world model?", and 8176 of 15363 breakable objects got the wrong material (DestructibleModel.cpp:175). Also ground checks for AI and bodies (AIUtils.cpp:210) and bullet marks on doors (SurfaceFunctions.cpp:269), read only
 call:ILTModel::GetNode               todo  "Zzz" over sleepers, smoke puffs and the cigarette are made at the level's origin, not at the head (CharacterFX.cpp:929). Tried: T01S02, effect at (0 0 0), character at (148 56 -64)
 call:ILTModel::GetNodeTransform      todo  see call:ILTModel::GetNode
-call:ILTTransform::Difference        todo  a bullet mark on a door gets an unset offset (ServerMark.cpp:87). Hidden today by GetObjectType, will show once that is fixed. Read, not tried
 const:MID_PARENTATTACHMENTREMOVED    todo  things attached to an object are not told when it is removed, so marks and triggers can stay in the air (nolfsrc smgr.cpp:2554 sends it). Read, not tried
 call:ILTServer::RemoveObjectFromList todo  a door keeps removed objects in its attachment list (Door.cpp:1765). Read, not tried
 call:ILTModel::GetPiece              todo  the camera disabler and code decipherer stay in the hand after being placed (WeaponModel.cpp:2309). Read, not tried

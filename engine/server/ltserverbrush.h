@@ -36,6 +36,10 @@ void LTServerBrush_Build(const CLTWorld& world);
 
 void LTServerBrush_Reset();
 
+// A brush object of the level has been made (before its first update): rays can
+// hit its geometry from now on. nModel is its world model.
+void LTServerBrush_ObjectMade(const CLTWorld& world, unsigned int nModel, const void* hRec);
+
 // Re-place every moved brush: hands collision the transformed triangles.
 // Cheap and idempotent; does nothing when nothing has moved.
 void LTServerBrush_Update();

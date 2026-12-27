@@ -12,6 +12,7 @@
 
 #include "ltserverobjects.h"
 #include "ltserverhost.h"
+#include "ltserverbrush.h"
 
 #include "iltserver.h"
 #include "ltserverobj.h"
@@ -1190,6 +1191,7 @@ unsigned int CLTServerObjects::CreateWorldObjects(const CLTWorld& world, int* pn
                         pMine->m_BoxRestPos[a] = pMine->m_Pos[a];
                     }
                     pMine->m_bHasBox = true;
+                    LTServerBrush_ObjectMade(world, (unsigned)k, pMine);
                     break;
                 }
             }
