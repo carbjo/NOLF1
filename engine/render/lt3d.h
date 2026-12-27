@@ -234,6 +234,12 @@ struct LT3DTarget
     // poly grids, the menu) can pick up an env term at coordinates it never set.
     bool            m_bEnvMap;
 
+    // ⚠️ THE WORLD PASS'S DETAIL TEXTURES (LT3DTexture::m_pDetail): 0 none,
+    // 1 added signed (DetailTextureAdd 1), 2 multiplied; and the console's
+    // DetailTextureScale. Set by the world pass alone.
+    int             m_nDetail;
+    float           m_fDetailScale;
+
     // ⚠️ MODEL CHROME (HANDOVER 5en): when set, every texel is
     // lerp(chrome, texel, texel.a) -- the original drew the chrome first and
     // the skin over it, blended by the skin's alpha -- at m_U2/m_V2, before
@@ -262,6 +268,7 @@ struct LT3DTarget
           m_bTrilinear(false), m_pProbeID(0), m_pProbeTex(0), m_pProbeUV(0),
           m_pProbeMip(0), m_bFog(false), m_fFogNear(0.0f), m_fFogFar(1.0f),
           m_fFogKX(0.0f), m_fFogKY(0.0f), m_fFarW(0.0f), m_bEnvMap(false),
+          m_nDetail(0), m_fDetailScale(1.0f),
           m_pChrome(0), m_pDynLights(0), m_pLightMap(0), m_fLightMapScale(1.0f)
     { m_FogRGB[0] = m_FogRGB[1] = m_FogRGB[2] = 0.0f; }
 };
@@ -499,6 +506,24 @@ struct LT3DTexture
     const LT3DTexture*      m_pEnvMap;
     bool                    m_bEnvBaseAlpha;
 
+    // ⚠️ THE ORIGINAL'S DETAIL TEXTURE -- a texture whose DTX command string
+    // says `DetailTex <dtx>`, as four in five of the levels' surfaces do. A
+    // small grey grain, repeated several times over each repeat of the base,
+    // that keeps a wall from going to a blur up close. d3d.ren puts it on
+    // stage 1 as D3DTOP_ADDSIGNED (DetailTextureAdd 1): colour = base + detail
+    // - 0.5, and the light multiplies that; the alpha stays the base's.
+    // m_DetailM takes the base's (u, v) to the detail's: the DTX's own detail
+    // scale and angle and the two textures' sizes, everything but the console's
+    // DetailTextureScale.
+    //     s = m[0] u + m[1] v,   t = m[2] u + m[3] v
+    // ⚠️ LIGHTMAPPED POLYGONS ONLY, as the original: its vertex-lit and
+    // see-through polygons draw the base alone (d3d.ren's see-through pass
+    // does switch the stage on, but never writes its coordinates -- a bug, not
+    // a look to copy). Exclusive with m_pEnvMap: DetailTex wins when a texture
+    // names both.
+    const LT3DTexture*      m_pDetail;
+    float                   m_DetailM[4];
+
     // ⚠️ A CONSTRUCTOR, not an aggregate. Every existing caller builds one of
     // these by assigning the four fields above and nothing else; leaving
     // m_nMips as stack garbage would make the sampler index a mip array full
@@ -511,8 +536,9 @@ struct LT3DTexture
           m_nMips(0), m_nUVShift(0),
           m_pScreenRGBA(0), m_nScreenW(0), m_nScreenH(0),
           m_nMirrorPlane(-1), m_pMirrorFallback(0), m_nMirrorSlot(-1),
-          m_pEnvMap(0), m_bEnvBaseAlpha(false)
+          m_pEnvMap(0), m_bEnvBaseAlpha(false), m_pDetail(0)
     {
+        for (int i = 0; i < 4; ++i) m_DetailM[i] = 0.0f;
         for (int i = 0; i < kMaxMips; ++i)
         {
             m_pMipRGBA[i] = 0;

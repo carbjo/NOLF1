@@ -770,6 +770,24 @@ bool LTEnvMapsEnabled()
 }
 float LTEnvMapScale() { return s_fEnvScale; }
 
+// See ltworldrender.h.
+namespace { bool s_bDetailConsole = true, s_bDetailAdd = true; float s_fDetailScale = 1.0f; }
+void LTWorldSetDetailTextures(bool bOn, bool bAdd, float fScale)
+{
+    s_bDetailConsole = bOn;
+    s_bDetailAdd = bAdd;
+    s_fDetailScale = (fScale > 0.0f && fScale < 1000.0f) ? fScale : 1.0f;
+}
+int LTDetailMode()
+{
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NODETAILTEX") != 0);
+        if (b) { printf("[LT3D] LT_NODETAILTEX=1 -- world detail textures are not drawn (old)\n"); fflush(stdout); }
+        return b; }();
+    return (s_bOff || !s_bDetailConsole) ? 0 : (s_bDetailAdd ? 1 : 2);
+}
+float LTDetailScale() { return s_fDetailScale; }
+
 bool LTOneSidedWorld()
 {
     static const bool s_bTwo = []() {
@@ -1448,39 +1466,54 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
     // when it uploads with one (DXT, 5551, an alpharef, 4444); the 816
     // 32-bit textures with an unused all-zero channel read as 1, as D3D
     // reads a texture without alpha.
-    if (pC->m_bValid && !bBlend)
+    //
+    // ⚠️ ...OR ITS DETAIL TEXTURE (LT3DTexture::m_pDetail), `DetailTex <dtx>`.
+    // The original's loader links ONE second texture (clientrender.cpp
+    // 0x00461e30): DetailTex returns before EnvMap is looked for. Attached
+    // whatever DetailTextures says; the draw asks the switch.
+    const std::string sDetail = (pC->m_bValid && !bBlend) ? dtx.GetCommandArg("DetailTex") : std::string();
+    const std::string sEnv = (pC->m_bValid && !bBlend && sDetail.empty()) ? dtx.GetCommandArg("EnvMap") : std::string();
+    if (!sDetail.empty() && LowerOf(sDetail) != LowerOf(sName))
     {
-        const std::string sCmd = dtx.GetCommandString();
-        const char* p = sCmd.c_str();
-        while (*p)
+        const LT3DTexture* pD = GetTexture(sDetail);
+        if (pD && pD->m_Width > 0 && pD->m_Height > 0)
         {
-            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-            const char* q = p;
-            while (*q && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') ++q;
-            const bool bTok = (q - p == 6) && strncasecmp(p, "EnvMap", 6) == 0;
-            p = q;
-            if (!bTok) continue;
-            while (*p == ' ' || *p == '\t') ++p;
-            q = p;
-            while (*q && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') ++q;
-            std::string sEnv(p, (size_t)(q - p));
-            if (sEnv.size() >= 2 && sEnv[0] == '"' && sEnv[sEnv.size() - 1] == '"')
-                sEnv = sEnv.substr(1, sEnv.size() - 2);
-            if (!sEnv.empty() && LowerOf(sEnv) != LowerOf(sName))
-            {
-                pC->m_Tex.m_pEnvMap = GetTexture(sEnv);
-                pC->m_Tex.m_bEnvBaseAlpha = dtx.AlphaIsMeaningful()
-                                            || (dtx.GetIFlags() & CLTDtx::kPrefer4444) != 0;
-                // LT_ENVTRACE=1 -- each texture given an env map, as it loads.
-                if (getenv("LT_ENVTRACE"))
-                {
-                    printf("[ENV] %s -> %s%s, base alpha %s\n", sName.c_str(), sEnv.c_str(),
-                           pC->m_Tex.m_pEnvMap ? "" : " (NOT LOADED)",
-                           pC->m_Tex.m_bEnvBaseAlpha ? "counts" : "reads 1");
-                    fflush(stdout);
-                }
-            }
-            break;
+            // r_DrawOverlayDetail: the base's TEXELS (editor size, as the
+            // surface's coordinates are authored), rotated by the DTX's detail
+            // angle in degrees, times its detail scale, over the detail
+            // texture's own editor size.
+            float fScale = dtx.GetDetailTextureScale();
+            if (!(fScale > 0.0f && fScale < 101.0f)) fScale = 1.0f;     // the original's own check
+            const float fA = (float)dtx.GetDetailTextureAngle() * 3.14159265f / 180.0f;
+            const float U = fScale * (float)(pC->m_Tex.m_Width  >> pC->m_Tex.m_nUVShift) / (float)(pD->m_Width  >> pD->m_nUVShift);
+            const float V = fScale * (float)(pC->m_Tex.m_Height >> pC->m_Tex.m_nUVShift) / (float)(pD->m_Height >> pD->m_nUVShift);
+            pC->m_Tex.m_pDetail = pD;
+            pC->m_Tex.m_DetailM[0] =  cosf(fA) * U;
+            pC->m_Tex.m_DetailM[1] = -sinf(fA) * V;
+            pC->m_Tex.m_DetailM[2] =  sinf(fA) * U;
+            pC->m_Tex.m_DetailM[3] =  cosf(fA) * V;
+        }
+        // LT_DETAILTRACE=1 -- each texture given a detail texture, as it loads.
+        if (getenv("LT_DETAILTRACE"))
+        {
+            const float* m = pC->m_Tex.m_DetailM;
+            printf("[DETAIL] %s -> %s%s (%.2f %.2f %.2f %.2f)\n", sName.c_str(), sDetail.c_str(),
+                   pC->m_Tex.m_pDetail ? "" : " (NOT LOADED)", m[0], m[1], m[2], m[3]);
+            fflush(stdout);
+        }
+    }
+    if (!sEnv.empty() && LowerOf(sEnv) != LowerOf(sName))
+    {
+        pC->m_Tex.m_pEnvMap = GetTexture(sEnv);
+        pC->m_Tex.m_bEnvBaseAlpha = dtx.AlphaIsMeaningful()
+                                    || (dtx.GetIFlags() & CLTDtx::kPrefer4444) != 0;
+        // LT_ENVTRACE=1 -- each texture given an env map, as it loads.
+        if (getenv("LT_ENVTRACE"))
+        {
+            printf("[ENV] %s -> %s%s, base alpha %s\n", sName.c_str(), sEnv.c_str(),
+                   pC->m_Tex.m_pEnvMap ? "" : " (NOT LOADED)",
+                   pC->m_Tex.m_bEnvBaseAlpha ? "counts" : "reads 1");
+            fflush(stdout);
         }
     }
     return pC->m_bValid ? &pC->m_Tex : 0;
@@ -5693,6 +5726,8 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     // ⚠️ THE ENVIRONMENT MAPS (5el) for this pass only -- see m_bEnvActive.
     m_bEnvActive = LTEnvMapsEnabled();
     t.m_bEnvMap = m_bEnvActive;
+    t.m_nDetail = LTDetailMode();       // ...and the detail textures
+    t.m_fDetailScale = LTDetailScale();
     // ⚠️ THE DYNAMIC LIGHTS (5ey) for this pass only: world space for the
     // static world, each moving brush's own space for it.
     GatherDynLights(pDyn, pEye3);
@@ -5755,6 +5790,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     }
     m_bEnvActive = false;
     t.m_bEnvMap = false;
+    t.m_nDetail = 0;
     static const bool s_bDynTrace = (getenv("LT_DYNLIGHTTRACE") != 0);
     if (s_bDynTrace && !m_FrameLights.empty())
     {

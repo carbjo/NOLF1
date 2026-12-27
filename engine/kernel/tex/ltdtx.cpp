@@ -107,6 +107,31 @@ const char* CLTDtx::GetSectionType(unsigned int i) const
     return (i < m_Sections.size()) ? m_Sections[i].m_sType.c_str() : "";
 }
 
+std::string CLTDtx::GetCommandArg(const char* pCommand) const
+{
+    const char* p = m_sCommand.c_str();
+    while (*p)
+    {
+        // One command: up to two words are wanted, the rest is skipped.
+        std::string aWord[2];
+        int nWords = 0;
+        while (*p && *p != ';' && (unsigned char)*p >= ' ')
+        {
+            if (*p == ' ') { ++p; continue; }
+            const bool bQuoted = (*p == '"');
+            if (bQuoted) ++p;
+            std::string sWord;
+            while (*p && *p != ';' && (unsigned char)*p >= ' ' && *p != (bQuoted ? '"' : ' ')) sWord += *p++;
+            if (bQuoted && *p == '"') ++p;
+            if (nWords < 2) aWord[nWords] = sWord;
+            ++nWords;
+        }
+        if (nWords >= 2 && strcasecmp(aWord[0].c_str(), pCommand) == 0) return aWord[1];
+        if (*p) ++p;
+    }
+    return std::string();
+}
+
 float CLTDtx::GetDetailTextureScale() const
 {
     // memcpy, not a cast: m_Extra[6] is not 4-byte aligned within the header.

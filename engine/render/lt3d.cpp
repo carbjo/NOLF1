@@ -248,6 +248,27 @@ namespace
         for (int k = 0; k < 4; ++k) o4[k] += (t4[k] - o4[k]) * fBlend;
     }
 
+    // One mipmapped sample at (u, v) given its screen derivatives: bilinear,
+    // between the two nearest levels. For the detail texture, whose many
+    // repeats would sparkle without its mips.
+    inline void SampleMipped(const LT3DTexture& T, float u, float v,
+                             float dudx, float dvdx, float dudy, float dvdy, float* o4)
+    {
+        const float fw = (float)T.m_Width, fh = (float)T.m_Height;
+        const float ax = dudx * fw, bx = dvdx * fh, ay = dudy * fw, by = dvdy * fh;
+        const float rx = ax * ax + bx * bx, ry = ay * ay + by * by;
+        const float rho2 = rx > ry ? rx : ry;
+        const int nLast = (T.m_nMips > 1 && T.m_pMipRGBA[0]) ? T.m_nMips - 1 : 0;
+        float fLod = rho2 > 1.0f ? 0.5f * std::log(rho2) * 1.4426950408889634f : 0.0f;
+        if (fLod > (float)nLast) fLod = (float)nLast;
+        const int a = (int)fLod;
+        if (nLast == 0) { SampleLevel(T.m_pRGBA, T.m_Width, T.m_Height, u, v, true, o4); return; }
+        const int b = a < nLast ? a + 1 : a;
+        SampleLodPair(T.m_pMipRGBA[a], T.m_MipW[a], T.m_MipH[a],
+                      b != a ? T.m_pMipRGBA[b] : 0, T.m_MipW[b], T.m_MipH[b],
+                      fLod - (float)a, u, v, true, o4);
+    }
+
     inline unsigned char ToByte(float f)
     {
         int i = (int)(f * 255.0f + 0.5f);
@@ -361,9 +382,14 @@ namespace
         // fine LOD and alias exactly where aliasing is worst, which is the
         // corridor floor that prompted this.
         const bool bMip = (pTex && pTex->m_nMips > 1 && pTex->m_pMipRGBA[0] != 0);
+        // The detail texture (LT3DTexture::m_pDetail): lightmapped triangles
+        // only. It needs the same gradients.
+        const bool bDetail = t.m_nDetail != 0 && bLM && pTex && pTex->m_pDetail
+                             && pTex->m_pDetail->m_pRGBA && pTex->m_pDetail->m_Width > 0
+                             && pTex->m_pDetail->m_Height > 0;
         float dNu_dx = 0, dNv_dx = 0, dD_dx = 0;
         float dNu_dy = 0, dNv_dy = 0, dD_dy = 0;
-        if (bMip)
+        if (bMip || bDetail)
         {
             const float dl0dx = e[1].A * fInvArea;
             const float dl1dx = e[2].A * fInvArea;
@@ -683,6 +709,28 @@ namespace
                                 acc[k] += a * e[k];
                                 if (acc[k] > 1.0f) acc[k] = 1.0f;
                             }
+                    }
+
+                    // ⚠️ THE DETAIL TEXTURE (LT3DTexture::m_pDetail): added
+                    // signed or multiplied, clamped as a texture stage clamps,
+                    // and THEN the light.
+                    if (bDetail)
+                    {
+                        const float* M = pTex->m_DetailM;
+                        const float s = t.m_fDetailScale;
+                        const float dudx = (dNu_dx - u  * dD_dx) * w, dudy = (dNu_dy - u  * dD_dy) * w;
+                        const float dvdx = (dNv_dx - vv * dD_dx) * w, dvdy = (dNv_dy - vv * dD_dy) * w;
+                        float d4[4];
+                        SampleMipped(*pTex->m_pDetail,
+                                     (M[0] * u + M[1] * vv) * s,       (M[2] * u + M[3] * vv) * s,
+                                     (M[0] * dudx + M[1] * dvdx) * s,  (M[2] * dudx + M[3] * dvdx) * s,
+                                     (M[0] * dudy + M[1] * dvdy) * s,  (M[2] * dudy + M[3] * dvdy) * s, d4);
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            acc[k] = (t.m_nDetail == 2) ? acc[k] * d4[k] : acc[k] + d4[k] - 0.5f;
+                            if (acc[k] < 0.0f) acc[k] = 0.0f;
+                            if (acc[k] > 1.0f) acc[k] = 1.0f;
+                        }
                     }
 
                     sr *= acc[0];

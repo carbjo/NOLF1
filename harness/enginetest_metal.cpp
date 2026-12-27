@@ -229,6 +229,37 @@ int main(int argc, char** argv)
               "CONTROL: and both pictures differ from the same view with the option off");
     }
 
+    // ---- THE WORLD'S DETAIL TEXTURES ------------------------------------- //
+    //
+    // The stone corner of M01S02's first courtyard, close up: the grain must be
+    // there (CONTROL: the option off) and be the same grain on both renderers.
+    {
+        CLTWorldScene detScene;
+        check(detScene.Load(&fm, "WORLDS\\M01S02.DAT"), "M01S02 loads for its detail textures");
+        const float eD[3] = { 4256.0f, -1540.0f, 3120.0f }, aD[3] = { 4256.0f, -1600.0f, 3041.0f };
+        std::vector<unsigned char> sOn((size_t)W*H*4, 0), gOn(sOn), sOff(sOn), gOff(sOn);
+        LTWorldSetDetailTextures(true, true, 1.0f);
+        detScene.Render(&sOn[0], &depth[0], W, H, eD, aD, 1.4f);
+        check(detScene.RenderMetalOffscreen(&gOn[0], W, H, eD, aD, 1.4f), "the GPU renders the detailed view");
+        LTWorldSetDetailTextures(false, true, 1.0f);
+        detScene.Render(&sOff[0], &depth[0], W, H, eD, aD, 1.4f);
+        detScene.RenderMetalOffscreen(&gOff[0], W, H, eD, aD, 1.4f);
+        LTWorldSetDetailTextures(true, true, 1.0f);
+
+        // The grain alone: what switching it on changes, software and GPU.
+        double dSize = 0.0, dTerm = 0.0; size_t n = 0;
+        for (size_t i = 0; i < sOn.size(); ++i)
+        {
+            if ((i & 3) == 3) continue;
+            const int s = (int)sOn[i] - sOff[i], g = (int)gOn[i] - gOff[i];
+            dSize += abs(s); dTerm += abs(s - g); ++n;
+        }
+        printf("        detail changes the picture by %.2f (software); the GPU's differs from it by %.2f\n",
+               dSize / n, dTerm / n);
+        check(dSize / n > 1.0, "CONTROL: detail textures change the picture");
+        check(dTerm * 3.0 < dSize, "and the GPU adds the same detail the software does");
+    }
+
     // ---- AN ANIMATED `.spr` SURFACE (HANDOVER 5em) ----------------------- //
     //
     // ⚠️ THE GPU DRAWS IT THROUGH A BORROWED HANDLE: the static world's runs

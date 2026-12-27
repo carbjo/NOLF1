@@ -120,6 +120,14 @@ struct DynL {
     float4 col[32];
 };
 
+// The detail texture (lt3d.h, LT3DTexture::m_pDetail): the base's uv to the
+// detail's, and how it combines. MUST MATCH LTMetalDetail in C++.
+struct DetailU {
+    float4 m;
+    int    mode;        // 0 none, 1 added signed, 2 multiplied
+    int    pad0, pad1, pad2;
+};
+
 static float3 DynLightAt(constant DynL& L, float3 p, float3 nrm)
 {
     float3 acc = float3(0.0);
@@ -203,8 +211,10 @@ fragment float4 fs_world(VOut in [[stage_in]],
                          constant Uniforms& u [[buffer(1)]],
                          constant DynL& dl [[buffer(3)]],
                          constant float& lmScale [[buffer(4)]],
+                         constant DetailU& det [[buffer(5)]],
                          texture2d<float> tex [[texture(0)]],
                          texture2d<float> lmap [[texture(2)]],
+                         texture2d<float> detail [[texture(3)]],
                          sampler smp [[sampler(0)]])
 {
     // The surface's normal for the back-facing test, here in uniform
@@ -220,6 +230,15 @@ fragment float4 fs_world(VOut in [[stage_in]],
         return float4(tex.sample(smp, float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5)).rgb, 1.0);
     }
     float4 t = tex.sample(smp, in.uv);
+    // ⚠️ THE DETAIL TEXTURE, before the light, as lt3d.cpp combines it; the
+    // alpha stays the base's. Sampled here, before any fragment can be
+    // discarded: its mip comes from the neighbouring pixels.
+    if (det.mode != 0)
+    {
+        const float3 d = detail.sample(smp, float2(dot(det.m.xy, in.uv), dot(det.m.zw, in.uv))).rgb;
+        if (in.luv.x >= 0.0)
+            t.rgb = saturate(det.mode == 2 ? t.rgb * d : t.rgb + d - 0.5);
+    }
     // The alpha's screen-space rate, for the sharpened coverage below. Taken
     // here, in uniform control flow, before any fragment can be discarded.
     const float fw = max(fwidth(t.a), 1.0 / 1024.0);
@@ -1484,31 +1503,63 @@ namespace
     id<MTLRenderCommandEncoder> g_LMEnc = nil;
     id<MTLTexture> g_LMWhite = nil;
 
+    // One white texel, for a slot a shader declares and a draw does not use.
+    id<MTLTexture> WhiteTexel()
+    {
+        if (!g_LMWhite)
+        {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:1 height:1 mipmapped:NO];
+            [td setUsage:MTLTextureUsageShaderRead];
+            g_LMWhite = [g_Device newTextureWithDescriptor:td];
+            const unsigned char white[4] = { 255, 255, 255, 255 };
+            [g_LMWhite replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:white bytesPerRow:4];
+        }
+        return g_LMWhite;
+    }
+
+    // ⚠️ THE DETAIL TEXTURE, fragment texture 3 and buffer 5 of fs_world. ALWAYS
+    // bound, as the lightmap is and for the same reason; rebound only when it
+    // or the encoder changes.
+    struct LTMetalDetail { float m[4]; int mode; int pad[3]; };
+    static_assert(sizeof(LTMetalDetail) == 32, "LTMetalDetail must match the MSL DetailU");
+    LTMetalDetail g_Detail = { { 0, 0, 0, 0 }, 0, { 0, 0, 0 } }, g_DetailBound;
+    unsigned int g_nDetailTex = 0, g_nDetailTexBound = ~0u;
+    id<MTLRenderCommandEncoder> g_DetailEnc = nil;
+
+    void BindDetail()
+    {
+        if (g_DetailEnc == g_Enc && g_nDetailTexBound == g_nDetailTex
+            && memcmp(&g_DetailBound, &g_Detail, sizeof g_Detail) == 0) return;
+        id<MTLTexture> t = g_nDetailTex ? g_Textures[g_nDetailTex] : WhiteTexel();
+        [g_Enc setFragmentTexture:t atIndex:3];
+        [g_Enc setFragmentBytes:&g_Detail length:sizeof(g_Detail) atIndex:5];
+        g_DetailEnc = g_Enc;
+        g_nDetailTexBound = g_nDetailTex;
+        g_DetailBound = g_Detail;
+    }
+
     void BindLightMap()
     {
         if (g_LMEnc == g_Enc && g_nLMBound == g_nLightMap && g_fLMScaleBound == g_fLMScale) return;
         id<MTLTexture> t = nil;
         if (g_nLightMap != 0 && g_nLightMap < g_Textures.size()) t = g_Textures[g_nLightMap];
-        if (!t)
-        {
-            if (!g_LMWhite)
-            {
-                MTLTextureDescriptor* td =
-                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                       width:1 height:1 mipmapped:NO];
-                [td setUsage:MTLTextureUsageShaderRead];
-                g_LMWhite = [g_Device newTextureWithDescriptor:td];
-                const unsigned char white[4] = { 255, 255, 255, 255 };
-                [g_LMWhite replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:white bytesPerRow:4];
-            }
-            t = g_LMWhite;
-        }
+        if (!t) t = WhiteTexel();
         [g_Enc setFragmentTexture:t atIndex:2];
         [g_Enc setFragmentBytes:&g_fLMScale length:sizeof(g_fLMScale) atIndex:4];
         g_LMEnc = g_Enc;
         g_nLMBound = g_nLightMap;
         g_fLMScaleBound = g_fLMScale;
     }
+}
+
+void LTMetal_SetDetail(unsigned int nTexture, const float* pM4, int nMode)
+{
+    const bool bOn = nMode != 0 && pM4 && nTexture != 0 && nTexture < g_Textures.size() && g_Textures[nTexture];
+    g_nDetailTex = bOn ? nTexture : 0;
+    g_Detail.mode = bOn ? nMode : 0;
+    for (int k = 0; k < 4; ++k) g_Detail.m[k] = bOn ? pM4[k] : 0.0f;
 }
 
 void LTMetal_SetLightMap(unsigned int nTexture, float fScale)
@@ -1652,6 +1703,7 @@ static void EncodeTris(const float* pMVP, unsigned int nTexture,
     [g_Enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
     BindDynLights();
     BindLightMap();
+    BindDetail();
     if (g_nWorldCull) ApplyWorldCull();     // 5fh: an encoder made since it was set has none
     [g_Enc setFragmentTexture:g_Textures[nTexture] atIndex:0];
     if (ib)

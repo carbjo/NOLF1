@@ -307,6 +307,28 @@ int main(int argc, char** argv)
         }
     }
 
+    // ---- the command string ---------------------------------------------- //
+    printf("\n--- texture commands ---\n");
+    if (good.size() > 164)
+    {
+        // The string is the header's last 128 bytes (it starts at byte 36).
+        auto arg = [&](const char* pString, const char* pCommand) {
+            std::vector<unsigned char> v = good;
+            memset(&v[36], 0, 128);
+            strncpy((char*)&v[36], pString, 127);
+            CLTDtx t;
+            if (!t.Load(&v[0], (unsigned int)v.size())) return std::string("(not loaded)");
+            return t.GetCommandArg(pCommand);
+        };
+        check(arg("DetailTex Tex\\A.dtx", "DetailTex") == "Tex\\A.dtx", "a command's argument");
+        check(arg("AlphaRef 96;Detailtex  Tex\\A.dtx;FULLBRITE", "DetailTex") == "Tex\\A.dtx",
+              "any case, any place, ended by the ';'");
+        check(arg("EnvMap \"Tex\\A B.dtx\"", "EnvMap") == "Tex\\A B.dtx", "a quoted argument keeps its space");
+        check(arg("EnvMapAlpha Tex\\A.dtx", "EnvMap") == "", "CONTROL: only the whole name matches");
+        check(arg("Note EnvMap Tex\\A.dtx", "EnvMap") == "", "CONTROL: only a command's first word names it");
+        check(arg("DetailTex", "DetailTex") == "", "CONTROL: a command without its argument is none");
+    }
+
     printf("\n=== %d passed, %d failed ===\n", g_nPass, g_nFail);
     return g_nFail ? 1 : 0;
 }

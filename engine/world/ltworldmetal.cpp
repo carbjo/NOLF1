@@ -126,6 +126,26 @@ namespace
             for (int k = 0; k < 3; ++k) o.m_RGB[k] = -(o.m_RGB[k] > 1.0e-6f ? o.m_RGB[k] : 1.0e-6f);
     }
 
+    // ⚠️ THE DETAIL TEXTURE (LT3DTexture::m_pDetail) of a world draw, for the
+    // draw made while this lives and no other: a model's skin or a sprite can
+    // be the same cached texture. nMode is LTDetailMode(), 0 outside pass 2.
+    struct ScopedDetail
+    {
+        bool m_bSet;
+        ScopedDetail(const LT3DTexture* pTex, const std::map<const LT3DTexture*, unsigned int>& handles, int nMode)
+            : m_bSet(false)
+        {
+            if (!nMode || !pTex || !pTex->m_pDetail) return;
+            std::map<const LT3DTexture*, unsigned int>::const_iterator h = handles.find(pTex->m_pDetail);
+            if (h == handles.end() || !h->second) return;
+            float m[4];
+            for (int k = 0; k < 4; ++k) m[k] = pTex->m_DetailM[k] * LTDetailScale();
+            LTMetal_SetDetail(h->second, m, nMode);
+            m_bSet = true;
+        }
+        ~ScopedDetail() { if (m_bSet) LTMetal_SetDetail(0, 0, 0); }
+    };
+
     // ⚠️ RECORDS ONE WORLD MODEL'S TRIANGLES, per texture, in the order the
     // batcher would have drawn them: its runs are a map by texture POINTER
     // and each run keeps submission order. The static world (HANDOVER 5bu)
@@ -284,6 +304,9 @@ namespace
         // around pass 2; off, an env-mapped triangle is an ordinary one.
         void SetEnv(bool b) { m_bEnv = b; }
 
+        // ⚠️ THE DETAIL TEXTURES: LTDetailMode() around pass 2, 0 after.
+        void SetDetail(int nMode) { m_nDetail = nMode; }
+
     private:
         void Emit(const LT3DTexture* pTex, std::vector<LTMetalVert>& verts)
         {
@@ -301,6 +324,7 @@ namespace
                 m_pHandles->find(pTex);
             if (h == m_pHandles->end() || h->second == 0) return;
 
+            const ScopedDetail detail(pTex, *m_pHandles, m_nDetail);
             LTMetal_DrawTris(m_pMVP, h->second, &verts[0], (int)verts.size(),
                              pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bBlend,
                              pTex->m_fConstAlpha, pTex->m_bTexAlpha, pTex->m_nBlendOp);
@@ -321,6 +345,7 @@ namespace
         std::vector<LTMetalVert> m_Cur;
         const std::map<const LT3DTexture*, unsigned int>* m_pHandles;
         bool m_bEnv = false;
+        int  m_nDetail = 0;
         std::map<const LT3DTexture*, std::vector<LTMetalEnvVert> > m_EnvRuns;
         const LT3DTexture* m_pChrome = 0;
         const LT3DTexture* m_pChromeEnv = 0;
@@ -918,6 +943,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
             std::map<const LT3DTexture*, unsigned int>::const_iterator h = m_MetalTex.find(pTex);
             if (!pTex || h == m_MetalTex.end() || h->second == 0) return;
+            const ScopedDetail detail(pTex, m_MetalTex, LTDetailMode());
             LTMetal_DrawTrisFromIndexed(pM, h->second, m_Static.m_nBuffer, nIB, (int)nFirst, (int)nCount,
                                         pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bBlend,
                                         pTex->m_fConstAlpha, pTex->m_bTexAlpha, pTex->m_nBlendOp);
@@ -1005,6 +1031,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         const bool bEnvOn = LTEnvMapsEnabled();
         m_bEnvActive = bEnvOn;
         batch.SetEnv(bEnvOn);
+        batch.SetDetail(LTDetailMode());
         for (size_t i = 0; i < mdl.size() && i < m_Static.m_Models.size(); ++i)
         {
             const StaticModel& sm = m_Static.m_Models[i];
@@ -1034,6 +1061,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             if (bMoved) LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
         }
         batch.SetEnv(false);
+        batch.SetDetail(0);
         m_bEnvActive = false;
         batch.SetMVP(MVP);
     }
@@ -1043,6 +1071,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     // ⚠️ THE ENVIRONMENT MAPS (5el) for this walk -- see m_bEnvActive.
     m_bEnvActive = LTEnvMapsEnabled();
     batch.SetEnv(m_bEnvActive);
+    batch.SetDetail(LTDetailMode());
     for (size_t i = 0; i < mdl.size(); ++i)
     {
         if (IsSkyModel(&mdl[i])) continue;
@@ -1097,6 +1126,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     }
     batch.Flush(m_MetalTex);
     batch.SetEnv(false);
+    batch.SetDetail(0);
     m_bEnvActive = false;
     }   // LT_WORLDSTATIC=0
     LTMetal_SetDynLights(0);        // pass 2 only (5ey)

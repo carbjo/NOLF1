@@ -16,8 +16,6 @@ call:ILTClient::GetAttachments      todo  a fading body's weapon and hat do not 
 call:ILTServer::Random              todo  small: every map light updates on the same frame (ClientLightFX.cpp:569)
 
 # ---- real gaps: the picture ----
-texcmd:detailtex                    todo  detail textures are not drawn on the world. The PC original does, DetailTextures defaults to 1 (world.md E.0, E.4)
-setting:DetailTextures              todo  the switch for them
 surfflag:0x8000                     todo  PANNINGSKY: drifting cloud shadows on the ground (world.md 3.4). Drawn only where WorldProperties turns PanSky on
 call:ILTClient::SetGlobalPanTexture todo  the cloud shadows' texture, see surfflag:0x8000
 call:ILTClient::SetGlobalPanInfo    todo  the cloud shadows' movement, see surfflag:0x8000

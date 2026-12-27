@@ -1269,6 +1269,12 @@ static void LTHost_UpdateFog()
     // it at 1. The env coordinates are scaled by DetailTextureScale (autoexec
     // 1.0; d3d.ren's own default 0.2).
     LTWorldSetEnvMaps(F("EnvMapWorld", 1.0f) != 0.0f, F("DetailTextureScale", 0.2f));
+    // ⚠️ DETAIL TEXTURES: the game's "Detail Textures" option writes
+    // DetailTextures (FolderAdvDisplay.cpp:197). d3d.ren also registers a
+    // DetailTextureAngle that no known code of it reads: the angle that counts
+    // is the DTX's own.
+    LTWorldSetDetailTextures(F("DetailTextures", 1.0f) != 0.0f, F("DetailTextureAdd", 1.0f) != 0.0f,
+                             F("DetailTextureScale", 0.2f));
     // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option writes
     // EnvMapEnable (FolderAdvDisplay.cpp:199; d3d.ren registers it at 0);
     // the level's chrome map arrives as the console line `EnvMap <dtx>`

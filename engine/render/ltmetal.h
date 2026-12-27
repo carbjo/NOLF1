@@ -172,6 +172,12 @@ void LTMetal_DrawTris(const float* pMVP, unsigned int nTexture,
                       float fConstAlpha = 1.0f, bool bTexAlpha = true,
                       int nBlendOp = 0);
 
+// ⚠️ THE DETAIL TEXTURE (LT3DTexture::m_pDetail) of the draws that follow,
+// until set again: its handle, the four numbers taking the base's (u, v) to its
+// own (DetailTextureScale included), and LT3DTarget::m_nDetail's mode -- 0 none,
+// 1 added signed, 2 multiplied. Only a corner with a lightmap takes it.
+void LTMetal_SetDetail(unsigned int nTexture, const float* pM4, int nMode);
+
 // ⚠️ THE WORLD'S ENVIRONMENT MAP (HANDOVER 5el; LT3DTexture::m_pEnvMap): an
 // opaque world run with a second texture at a second UV pair -- colour =
 // min(1, base + (bBaseAlpha ? base.a : 1) * env) * vertex colour, then fog,

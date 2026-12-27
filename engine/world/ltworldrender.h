@@ -158,6 +158,17 @@ void  LTWorldSetEnvMaps(bool bOn, float fScale);
 bool  LTEnvMapsEnabled();
 float LTEnvMapScale();
 
+// ⚠️ THE WORLD'S DETAIL TEXTURES (LT3DTexture::m_pDetail): drawn when the
+// game's "Detail Textures" option is on -- console DetailTextures (d3d.ren's
+// default 1) -- added signed when DetailTextureAdd is set (default 1), else
+// multiplied, their coordinates scaled by DetailTextureScale (autoexec 1.0,
+// d3d.ren default 0.2). Pushed in by the host each frame, so the menu's switch
+// takes effect at once. LTDetailMode is LT3DTarget::m_nDetail: 0 off, 1 added,
+// 2 multiplied. LT_NODETAILTEX=1 = never, as before (says so).
+void  LTWorldSetDetailTextures(bool bOn, bool bAdd, float fScale);
+int   LTDetailMode();
+float LTDetailScale();
+
 // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option -- console
 // EnvMapEnable (d3d.ren default 0; the user's config 1) -- and the level's
 // chrome map, the console line `EnvMap <dtx>` the game runs at every level
