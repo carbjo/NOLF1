@@ -46,6 +46,7 @@ namespace
     const unsigned int kWIF_PHYSICSBSP = (1u << 2);
 
     // SURF_ bits, from de_world.h:59.
+    const unsigned int kSURF_SOLID     = (1u << 0);
     const unsigned int kSURF_INVISIBLE = (1u << 2);
     // ⚠️ The LEVEL's own statement that a surface is see-through -- the world
     // equivalent of a prop's Chromakey, and ignored here until 2026-09-12.
@@ -778,6 +779,51 @@ void LTWorldSetDetailTextures(bool bOn, bool bAdd, float fScale)
     s_bDetailAdd = bAdd;
     s_fDetailScale = (fScale > 0.0f && fScale < 1000.0f) ? fScale : 1.0f;
 }
+
+// See ltworldrender.h.
+namespace
+{
+    float s_SunDir[3] = { 0.0f, -0.8944272f, -0.4472136f };     // d3d.ren's (0,-2,-1)
+    float s_SunRGB[3] = { 0.0f, 0.0f, 0.0f };
+    bool  s_bSunApply = true;
+    float s_fSunVariance = 0.05f;
+}
+void LTWorldSetSunDir(const float* p)
+{
+    if (!p) return;
+    const float l2 = p[0]*p[0] + p[1]*p[1] + p[2]*p[2];
+    if (!(l2 >= 0.001f) || l2 > 1e30f) { s_SunDir[0] = 1.0f; s_SunDir[1] = s_SunDir[2] = 0.0f; return; }
+    const float n = 1.0f / sqrtf(l2);
+    for (int k = 0; k < 3; ++k) s_SunDir[k] = p[k] * n;
+}
+void LTWorldSetSunColor(const float* p)
+{
+    if (p) for (int k = 0; k < 3; ++k) s_SunRGB[k] = (p[k] == p[k]) ? p[k] : 0.0f;
+}
+void LTWorldGetSun(float* pDir3, float* pRGB255)
+{
+    for (int k = 0; k < 3; ++k)
+    {
+        if (pDir3)   pDir3[k]   = s_SunDir[k];
+        if (pRGB255) pRGB255[k] = s_SunRGB[k];
+    }
+}
+void LTWorldSetSunRule(bool bApply, float fVariance)
+{
+    s_bSunApply = bApply;
+    // Below 0 or not a number would never stop halving; above 1 stops at once.
+    s_fSunVariance = (fVariance >= 0.0f) ? fVariance : 0.05f;
+    if (s_fSunVariance > 0.0f && s_fSunVariance < 0.0001f) s_fSunVariance = 0.0001f;
+}
+bool LTSunlightEnabled()
+{
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOSUNLIGHT") != 0);
+        if (b) { printf("[LT3D] LT_NOSUNLIGHT=1 -- the sun does not light models (old)\n"); fflush(stdout); }
+        return b; }();
+    return !s_bOff && s_bSunApply;
+}
+
 int LTDetailMode()
 {
     static const bool s_bOff = []() {
@@ -2572,6 +2618,7 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
     ComputeFloorDrops();
 
     BuildModelLights();
+    BuildSunPolys();
 
     BuildMirrors();
 
@@ -3277,11 +3324,13 @@ void CLTWorldScene::ForEachActiveMirror(bool bGlass, const float* MVP, const flo
 //   ObjectLight  always -- it lights nothing else     (M01S01: 29)
 //   DirLight     when `LightObjects` is set; a spot   (M01S01: 6)
 //
-// ⚠️ NOT YET: `StaticSunLight` (needs a sky-visibility ray, as the donor casts)
-// and the world's LIGHT TABLE -- the per-cell ambient `LightTableRes` refers
-// to, which v66 stores somewhere this port does not read. The world's single
-// `AmbientLight` stands in for it. Both are named here so their absence is a
-// known gap and not a surprise.
+// On top of these comes the SUN, a level's `StaticSunLight` -- see AddSun.
+//
+// ⚠️ NOT YET: the world's LIGHT TABLE -- the per-cell ambient `LightTableRes`
+// refers to. It is not stored in the level: the original COMPUTES it at load,
+// every cell the world's `AmbientLight` plus each fast light's colour x
+// (1 - d/r)^2, and a model samples it. The world's single `AmbientLight` and
+// the fitted rule below stand in for it.
 namespace
 {
     float g_ModelAdd[3] = { 50.0f, 50.0f, 50.0f };      // shipped autoexec.cfg
@@ -3876,9 +3925,203 @@ void CLTWorldScene::BuildModelLights()
            g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2]);
 }
 
-void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
-                                         bool bTrace) const
+// ---- THE SUN -- see ltworldrender.h ---------------------------------------- //
+
+void CLTWorldScene::BuildSunPolys()
 {
+    m_SunPolys.clear();
+    m_SunVerts.clear();
+    const std::vector<LTWorldModelHeader>& mdl = m_World.GetModels();
+    unsigned nSky = 0;
+    for (size_t m = 0; m < mdl.size(); ++m)
+    {
+        const LTWorldModelHeader& M = mdl[m];
+        if (!LTIsMainWorldBSP(M)) continue;
+        for (size_t q = 0; q < M.m_Polys.size(); ++q)
+        {
+            const LTWorldPoly& po = M.m_Polys[q];
+            const size_t nv = po.m_Verts.size();
+            if (nv < 3 || po.m_nSurface >= M.m_Surfaces.size()) continue;
+            const unsigned nFlags = M.m_Surfaces[po.m_nSurface].m_nFlags;
+            if (!(nFlags & kSURF_SOLID)) continue;
+
+            // Newell's plane, as CLTWorldVis::Build has it: + is the side the
+            // polygon is seen from.
+            double n[3] = { 0, 0, 0 }, c[3] = { 0, 0, 0 };
+            SunPoly sp;
+            sp.m_nFirst = (unsigned)(m_SunVerts.size() / 3);
+            sp.m_nVerts = (unsigned)nv;
+            for (size_t v = 0; v < nv; ++v)
+            {
+                const float* A = M.m_Points[po.m_Verts[v].m_nPoint].m_Pos;
+                const float* B = M.m_Points[po.m_Verts[(v + 1) % nv].m_nPoint].m_Pos;
+                n[0] += (double)(A[1] - B[1]) * (A[2] + B[2]);
+                n[1] += (double)(A[2] - B[2]) * (A[0] + B[0]);
+                n[2] += (double)(A[0] - B[0]) * (A[1] + B[1]);
+                for (int k = 0; k < 3; ++k) { c[k] += A[k]; m_SunVerts.push_back(A[k]); }
+            }
+            const double L = sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+            if (!(L > 1e-6)) { m_SunVerts.resize((size_t)sp.m_nFirst * 3); continue; }
+            double fDist = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                sp.m_N[k] = (float)(n[k] / L);
+                sp.m_C[k] = (float)(c[k] / (double)nv);
+                fDist += n[k] / L * c[k] / (double)nv;
+            }
+            sp.m_fDist = (float)fDist;
+            float r2 = 0.0f;
+            for (size_t v = 0; v < nv; ++v)
+            {
+                const float* A = &m_SunVerts[((size_t)sp.m_nFirst + v) * 3];
+                const float e[3] = { A[0] - sp.m_C[0], A[1] - sp.m_C[1], A[2] - sp.m_C[2] };
+                r2 = fmaxf(r2, e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+            }
+            sp.m_fR2 = (sqrtf(r2) + 0.1f) * (sqrtf(r2) + 0.1f);
+            sp.m_bSky = (nFlags & kSURF_SKY) != 0;
+            if (sp.m_bSky) ++nSky;
+            m_SunPolys.push_back(sp);
+        }
+    }
+    if (getenv("LT_LIGHTTRACE"))
+        printf("[SUN] %zu solid polygons in the main world, %u of them sky\n", m_SunPolys.size(), nSky);
+}
+
+// ⚠️ THE ORIGINAL WALKS THE BSP; this takes the NEAREST polygon of the same set
+// met from its front, which is what that walk returns -- the main world's node
+// tree is not kept by CLTWorld (only the VisBSP's is). It runs once per object,
+// so a plain loop over the level's polygons is cheap enough.
+bool CLTWorldScene::SeesSky(const float* p, const float* pRay3) const
+{
+    float fBest = 1.0f;
+    const SunPoly* pHit = 0;
+    for (size_t i = 0; i < m_SunPolys.size(); ++i)
+    {
+        const SunPoly& P = m_SunPolys[i];
+        const float fRate = P.m_N[0]*pRay3[0] + P.m_N[1]*pRay3[1] + P.m_N[2]*pRay3[2];
+        if (!(fRate < 0.0f)) continue;                          // met from behind, or never
+        const float d = P.m_N[0]*p[0] + P.m_N[1]*p[1] + P.m_N[2]*p[2] - P.m_fDist;
+        if (!(d > 0.01f)) continue;
+        const float t = d / -fRate;
+        if (!(t < fBest)) continue;
+        const float h[3] = { p[0] + pRay3[0]*t, p[1] + pRay3[1]*t, p[2] + pRay3[2]*t };
+        const float c[3] = { h[0] - P.m_C[0], h[1] - P.m_C[1], h[2] - P.m_C[2] };
+        if (c[0]*c[0] + c[1]*c[1] + c[2]*c[2] > P.m_fR2) continue;
+        // Inside every edge, by the original's 0.01.
+        bool bIn = true;
+        const float* V = &m_SunVerts[(size_t)P.m_nFirst * 3];
+        for (unsigned v = 0; v < P.m_nVerts && bIn; ++v)
+        {
+            const float* A = V + v * 3;
+            const float* B = V + ((v + 1) % P.m_nVerts) * 3;
+            const float e[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] };
+            float n[3] = { P.m_N[1]*e[2] - P.m_N[2]*e[1],
+                           P.m_N[2]*e[0] - P.m_N[0]*e[2],
+                           P.m_N[0]*e[1] - P.m_N[1]*e[0] };     // N x edge: inwards
+            const float l = sqrtf(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+            if (l <= 0.0f) continue;
+            if ((n[0]*(h[0]-A[0]) + n[1]*(h[1]-A[1]) + n[2]*(h[2]-A[2])) / l < -0.01f) bIn = false;
+        }
+        if (!bIn) continue;
+        fBest = t;
+        pHit = &P;
+    }
+    return pHit && pHit->m_bSky;
+}
+
+float CLTWorldScene::SunAmount(const float* p, const float* pRight3, float r,
+                               const float* D, float fVar) const
+{
+    const LTWorldInfo& wi = m_World.GetWorldInfo();
+    float fSize = 0.0f;
+    for (int k = 0; k < 3; ++k)
+    { const float e = wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k]; fSize += e * e; }
+    fSize = sqrtf(fSize);
+    const float ray[3] = { D[0] * fSize * -2.0f, D[1] * fSize * -2.0f, D[2] * fSize * -2.0f };
+    if (fVar == 0.0f) return SeesSky(p, ray) ? 1.0f : 0.0f;
+
+    // The object's edge across the light: right x direction, its radius long.
+    const float* R = pRight3;
+    const float perp[3] = { (R[1]*D[2] - R[2]*D[1]) * r,
+                            (R[2]*D[0] - R[0]*D[2]) * r,
+                            (R[0]*D[1] - R[1]*D[0]) * r };
+    auto at = [&](float f) {
+        const float q[3] = { p[0] + perp[0]*f, p[1] + perp[1]*f, p[2] + perp[2]*f };
+        return SeesSky(q, ray); };
+    float fHi = 1.0f, fLo = -1.0f, fStep = 1.0f, fResult = 1.0f;
+    bool bHi = at(fHi), bLo = at(fLo);
+    if (bHi == bLo) return bHi ? 1.0f : 0.0f;
+    while (fStep > fVar && bLo != bHi)
+    {
+        const float fMid = (fLo + fHi) * 0.5f;
+        const bool bHit = at(fMid);
+        fStep *= 0.5f;
+        if (!bHit) fResult -= fStep;
+        if (bHit == bHi) { fHi = fMid; bHi = bHit; }
+        else             { fLo = fMid; bLo = bHit; }
+    }
+    return fResult;
+}
+
+// ⚠️ d3d.ren's RULE (0x10019d64, 0x1000925f). It does not ADD the sun: the side
+// that faces it is pulled from the light of its place TOWARDS the sun's colour,
+//
+//     light = ambient + max(0, N . -dir) x amount x (sun - ambient)
+//
+// so a level's dim night sun can darken a model that stands in a bright spot.
+// The light is then doubled while `Saturate` is set (ModelSaturation 2). The
+// port's own light is fitted to the finished picture, so it is already doubled:
+// only the sun is doubled here. Written as one more light whose colour is that
+// DIFFERENCE, which may be negative, both backends' vertex rule gives exactly
+// the line above -- and it never goes below 0, because the sun's colour doesn't.
+//
+// This frame's dynamic lights (a muzzle flash, the lighter) come after the sun
+// in the original, so their part of the ambient is left out of the difference.
+// LT_LIGHTTRACE prints what each model got.
+void CLTWorldScene::AddSun(const LTDynamicModel& d, const float* W, const float* pDynAmbient3,
+                           bool bTrace, LTModelDraw::LTModelLighting& io) const
+{
+    if (!d.m_pSun4 || !LTSunlightEnabled()) return;
+    if (s_SunRGB[0] == 0.0f && s_SunRGB[1] == 0.0f && s_SunRGB[2] == 0.0f) return;
+
+    // ⚠️ ONCE PER OBJECT, as the original: a character that walks out of the
+    // shade keeps the amount it was first drawn with.
+    float* S = d.m_pSun4;
+    const float fEps = 0.001f + s_fSunVariance;
+    if (S[3] < 0.0f || (d.m_bSunFollows && (fabsf(d.m_Pos[0] - S[0]) > fEps || fabsf(d.m_Pos[1] - S[1]) > fEps
+                                            || fabsf(d.m_Pos[2] - S[2]) > fEps)))
+    {
+        const float right[3] = { W[0], W[4], W[8] };
+        for (int k = 0; k < 3; ++k) S[k] = d.m_Pos[k];
+        S[3] = SunAmount(d.m_Pos, right, d.m_fRadius, s_SunDir, s_fSunVariance);
+        if (bTrace)
+            printf("[SUN] %s at (%.0f %.0f %.0f) radius %.1f: %.2f in the sun\n",
+                   d.sModel.c_str(), S[0], S[1], S[2], d.m_fRadius, S[3]);
+    }
+    if (S[3] <= 0.0f) return;
+
+    // All slots taken: the weakest light gives way (its ambient part stays).
+    if (io.m_nLights >= LTModelDraw::LTModelLighting::kMaxLights)
+        io.m_nLights = LTModelDraw::LTModelLighting::kMaxLights - 1;
+    const int l = io.m_nLights++;
+    for (int k = 0; k < 3; ++k)
+    {
+        const float fBase = io.m_Ambient[k] - g_ModelAdd[k] / 255.0f - pDynAmbient3[k];
+        io.m_Dir[l][k]   = s_SunDir[k];
+        io.m_Color[l][k] = S[3] * (s_SunRGB[k] * g_fDynScale / 255.0f - fBase);
+    }
+    if (bTrace)
+    {
+        printf("[SUN]   %.2f in the sun, facing it adds %.3f %.3f %.3f\n",
+               S[3], io.m_Color[l][0], io.m_Color[l][1], io.m_Color[l][2]);
+        fflush(stdout);
+    }
+}
+
+void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
+                                         bool bTrace, float* pDynAmbient3) const
+{
+    if (pDynAmbient3) pDynAmbient3[0] = pDynAmbient3[1] = pDynAmbient3[2] = 0.0f;
     for (int k = 0; k < 3; ++k)
         out.m_Ambient[k] = (m_WorldAmbient[k] + g_ModelAdd[k]) / 255.0f;
     out.m_nLights = 0;
@@ -3952,6 +4195,7 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
         for (int k = 0; k < 3; ++k)
         {
             out.m_Ambient[k] += c[i].col[k] * fAmb;
+            if (!c[i].pL && pDynAmbient3) pDynAmbient3[k] += c[i].col[k] * fAmb;
             out.m_Dir[out.m_nLights][k]   = c[i].dir[k];
             out.m_Color[out.m_nLights][k] = c[i].col[k] * (1.0f - fAmb);
         }
@@ -5091,7 +5335,9 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
         }
         else
         {
-            ComputeModelLighting(d.m_Pos, ML, bTrace);
+            float dynAmb[3];
+            ComputeModelLighting(d.m_Pos, ML, bTrace, dynAmb);
+            AddSun(d, World, dynAmb, bTrace, ML);
             // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
             // min(255, light x ObjectColor/255 + LightAdd) per channel, the
             // light being the level's (ambient + each light x N.L) -- ModelAdd

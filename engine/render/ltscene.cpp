@@ -4089,6 +4089,10 @@ public:
         // The game's model hook is asked about this object by its own handle (5fm).
         out.m_hHookObj  = (void*)p;
         out.m_nObjFlags = p->m_Flags;
+        out.m_pSun4       = p->m_Sun;
+        out.m_bSunFollows = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
+        out.m_fRadius     = sqrtf(p->m_Dims[0]*p->m_Dims[0] + p->m_Dims[1]*p->m_Dims[1]
+                                  + p->m_Dims[2]*p->m_Dims[2]) + 0.1f;
 
         if (!out.m_bReallyClose)
         {

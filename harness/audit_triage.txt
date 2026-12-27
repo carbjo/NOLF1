@@ -74,9 +74,6 @@ call:ILTClient::GetPointShade        todo  small: the light through a bullet hol
 call:ILTClient::GetFileList          todo  small: the Custom levels list is always empty (FolderCustomLevel.cpp:47). Read, not tried
 call:ILTClient::FreeFileList         todo  see call:ILTClient::GetFileList
 call:ILTClient::GetWorldInfoString   todo  see call:ILTClient::GetFileList
-call:ILTServer::SetGlobalLightObject todo  sunlight on characters: 55 StaticSunLight objects, not applied to models (ltworldrender.cpp says NOT YET). Read, not tried
-call:ILTClient::SetGlobalLightDir    todo  see call:ILTServer::SetGlobalLightObject
-setting:ModelApplySun                todo  see call:ILTServer::SetGlobalLightObject
 const:FLAG_SHADOW                    todo  characters have no shadows, the Options setting does nothing. Off by default. Read, not tried
 setting:MaxModelShadows              todo  see const:FLAG_SHADOW
 setting:ModelShadow*                 todo  see const:FLAG_SHADOW

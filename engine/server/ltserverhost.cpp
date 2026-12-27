@@ -999,6 +999,28 @@ namespace
         return LT_OK;
     }
 
+    // ⚠️ THE LEVEL'S SUN. A StaticSunLight hands itself over here from its
+    // initial update (ltengineobjects.cpp); the engine then tells the client
+    // its direction and colour. See LTServerHost_TakeSun.
+    HOBJECT g_hSunObj = 0;
+    bool    g_bSunPending = false;
+
+    LTRESULT LTHost_SetGlobalLightObject(HOBJECT h)
+    {
+        LTIMPL("ILTServer::SetGlobalLightObject");
+        g_hSunObj = h;
+        g_bSunPending = true;
+        return LT_OK;
+    }
+
+    LTRESULT LTHost_GetGlobalLightObject(HOBJECT* ph)
+    {
+        LTIMPL("ILTServer::GetGlobalLightObject");
+        if (!ph) return LT_INVALIDPARAMS;
+        *ph = CLTServerObjects::FromHandle(g_hSunObj) ? g_hSunObj : 0;
+        return LT_OK;
+    }
+
     LPBASECLASS LTHost_HandleToObject(HOBJECT h)
     {
         SRec* p = CLTServerObjects::FromHandle(h);
@@ -5753,6 +5775,8 @@ namespace
             GetPropRotationEuler = LTHost_GetPropRotationEuler;
 
             HandleToObject      = LTHost_HandleToObject;
+            SetGlobalLightObject = LTHost_SetGlobalLightObject;
+            GetGlobalLightObject = LTHost_GetGlobalLightObject;
             GetLastCollision    = LTHost_GetLastCollision;
             CreateInterObjectLink = LTHost_CreateInterObjectLink;
             BreakInterObjectLink  = LTHost_BreakInterObjectLink;
@@ -6672,6 +6696,10 @@ namespace
             // object it draws; here it is made on first draw. Only while a hook
             // is installed (LT_NOMODELHOOK=1: never).
             out.m_nObjFlags = p->m_Flags;
+            out.m_pSun4       = p->m_Sun;
+            out.m_bSunFollows = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
+            out.m_fRadius     = sqrtf(p->m_Dims[0]*p->m_Dims[0] + p->m_Dims[1]*p->m_Dims[1]
+                                      + p->m_Dims[2]*p->m_Dims[2]) + 0.1f;
             out.m_hHookObj  = LTWorld_ModelHookInstalled() ? LTReplicate_Ensure((void*)p) : 0;
 
             // ⚠️ THE GAME'S NODE CONTROL lives on the CLIENT mirror of this
@@ -6933,6 +6961,13 @@ namespace
                    "previous level\n", nGone);
         }
         g_bWorldEverLoaded = true;
+
+        // The last level's sun is gone; the new level's says so itself when it
+        // is made. (lithtech.exe has no such reset: a level WITHOUT a sun kept
+        // the last one's colour, so it depended on where you came from.)
+        g_hSunObj = 0;
+        g_bSunPending = false;
+        { const float kNone[3] = { 0.0f, 0.0f, 0.0f }; LTWorldSetSunColor(kNone); }
 
         // ⚠️ THE SAME SCENE THE CLIENT DRAWS. The server needs the world's
         // objects and the client needs its geometry; loading it twice would be
@@ -7910,6 +7945,42 @@ void LTServerHost_Update(float fElapsed)
 
     g_nLastStep = LTStub_Count() - n0;
 }
+
+bool LTServerHost_TakeSun(float* pDir3, float* pRGB255, float* pfBright)
+{
+    if (!g_bSunPending || !g_hPlayer) return false;
+    g_bSunPending = false;
+    const SRec* p = CLTServerObjects::FromHandle(g_hSunObj);
+    if (!p) { g_hSunObj = 0; return false; }
+
+    float M[16];
+    LT3D::FromQuatPos(p->m_Rot, p->m_Pos, M);
+    pDir3[0] = M[2]; pDir3[1] = M[6]; pDir3[2] = M[10];       // forward
+
+    // ⚠️ THE COLOUR FROM THE LEVEL, not from the game object. lithtech.exe
+    // reads the object's m_InnerColor, and that is the level's value there
+    // always: the class is CF_ALWAYSLOAD, made from the level even when a save
+    // is loaded. The port makes such objects from the save instead, where the
+    // class sets plain white (its MID_PRECREATE).
+    pRGB255[0] = pRGB255[1] = pRGB255[2] = 0.0f;
+    *pfBright = 1.0f;
+    const std::vector<LTWorldObject>& obj = LTGetWorldScene()->GetWorld().GetObjects();
+    const LTWorldObject* pObj = 0;
+    if (p->m_nWorldIndex >= 0 && (size_t)p->m_nWorldIndex < obj.size()) pObj = &obj[p->m_nWorldIndex];
+    for (size_t i = 0; !pObj && i < obj.size(); ++i)
+        if (obj[i].m_sType == "StaticSunLight" && obj[i].GetName() && p->m_sName == obj[i].GetName()) pObj = &obj[i];
+    if (pObj)
+    {
+        if (const LTWorldProperty* pC = pObj->Find("InnerColor"))
+            for (int k = 0; k < 3; ++k) pRGB255[k] = pC->m_Vec[k];
+        if (const LTWorldProperty* pB = pObj->Find("BrightScale")) *pfBright = pB->m_fReal;
+    }
+    printf("[SERVER] the sun: %s, shining (%.2f %.2f %.2f), colour %.0f %.0f %.0f, bright scale %.2f\n",
+           p->m_sName.c_str(), pDir3[0], pDir3[1], pDir3[2], pRGB255[0], pRGB255[1], pRGB255[2], *pfBright);
+    fflush(stdout);
+    return true;
+}
+
 
 bool LTServerHost_TakeWorldStarted()
 {

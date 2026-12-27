@@ -237,6 +237,10 @@ struct LTSceneObject
     // rifle's scope, 5bd).
     bool                        m_bInGameView;
 
+    // How much of it is in the sun: where that was worked out, then the
+    // amount, -1 until it is first drawn (LTDynamicModel::m_pSun4).
+    mutable float               m_Sun[4] = { 0.0f, 0.0f, 0.0f, -1.0f };
+
     // Resolved resources. Owned by the scene's caches, never by the object.
     const CLTABCModel*          m_pModel;
     std::vector<LT3DTexture>    m_Skins;

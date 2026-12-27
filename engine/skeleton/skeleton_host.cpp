@@ -1275,6 +1275,8 @@ static void LTHost_UpdateFog()
     // is the DTX's own.
     LTWorldSetDetailTextures(F("DetailTextures", 1.0f) != 0.0f, F("DetailTextureAdd", 1.0f) != 0.0f,
                              F("DetailTextureScale", 0.2f));
+    // The sun on models: d3d.ren's own switches and defaults.
+    LTWorldSetSunRule(F("ModelApplySun", 1.0f) != 0.0f, F("ModelSunVariance", 0.05f));
     // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option writes
     // EnvMapEnable (FolderAdvDisplay.cpp:199; d3d.ren registers it at 0);
     // the level's chrome map arrives as the console line `EnvMap <dtx>`
@@ -1324,6 +1326,40 @@ static void LTHost_UpdateFog()
 class LTSkeletonClient : public LTStub_ILTClient
 {
 public:
+    // The sun on models (ltworldrender.h). The game sets the direction from its
+    // time of day (GameClientShell.cpp, MID_TIMEOFDAYCOLOR); the level's
+    // StaticSunLight sets both, through the engine.
+    LTRESULT GetGlobalLightDir(LTVector& dir) override
+    {
+        LTIMPL("ILTClient::GetGlobalLightDir");
+        float d[3];
+        LTWorldGetSun(d, 0);
+        dir.Init(d[0], d[1], d[2]);
+        return LT_OK;
+    }
+    LTRESULT SetGlobalLightDir(LTVector dir) override
+    {
+        LTIMPL("ILTClient::SetGlobalLightDir");
+        const float d[3] = { dir.x, dir.y, dir.z };
+        LTWorldSetSunDir(d);
+        return LT_OK;
+    }
+    LTRESULT GetGlobalLightColor(LTVector& color) override
+    {
+        LTIMPL("ILTClient::GetGlobalLightColor");
+        float c[3];
+        LTWorldGetSun(0, c);
+        color.Init(c[0], c[1], c[2]);
+        return LT_OK;
+    }
+    LTRESULT SetGlobalLightColor(LTVector color) override
+    {
+        LTIMPL("ILTClient::SetGlobalLightColor");
+        const float c[3] = { color.x, color.y, color.z };
+        LTWorldSetSunColor(c);
+        return LT_OK;
+    }
+
     // ⚠️ THE SERVER'S GAME CONSOLE, READ BY THE CLIENT (HANDOVER 5bo). Both
     // were stubs (0 / NULL), so CGameClientShell::ResetGlobalFog mirrored
     // "FogEnable 0" -- and "FarZ 0" -- into the client on EVERY level: no
@@ -4314,6 +4350,26 @@ extern "C" int NOLF1_Main(int argc, char** argv)
 
                     }
                     if (s_nPumpOrder != 1) LTMessage_PumpClient();
+
+                    // The level's sun, after the game's own messages.
+                    {
+                        float sunDir[3], sunRGB[3], fBright = 1.0f;
+                        if (LTServerHost_TakeSun(sunDir, sunRGB, &fBright))
+                        {
+                            LTWorldSetSunDir(sunDir);
+                            LTWorldSetSunColor(sunRGB);
+                            // The packet's third part: BrightScale is the
+                            // client's global light scale (1 in the campaign,
+                            // below it in five multiplayer maps). The game's own
+                            // light scales replace it as play starts
+                            // (LightScaleMgr's Enable), there as here.
+                            if (LTSunlightEnabled())
+                            {
+                                const float s[3] = { fBright, fBright, fBright };
+                                LTGetScene()->SetGlobalLightScale(s);
+                            }
+                        }
+                    }
 
                     // ⚠️ AFTER the server has run and BEFORE the frame is
                     // drawn. A mirror synced after the draw is a frame behind,

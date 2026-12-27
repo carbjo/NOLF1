@@ -169,6 +169,20 @@ void  LTWorldSetDetailTextures(bool bOn, bool bAdd, float fScale);
 int   LTDetailMode();
 float LTDetailScale();
 
+// ⚠️ THE SUN ON MODELS: ILTClient::Set/GetGlobalLightDir and -Color, which a
+// level's StaticSunLight reaches through ILTServer::SetGlobalLightObject. The
+// direction the light TRAVELS, unit, and its colour 0..255; black = no sun. As
+// d3d.ren keeps them: a direction too short to normalise becomes (1,0,0), and
+// before anyone sets one it is (0,-2,-1) normalised. ModelApplySun and
+// ModelSunVariance are d3d.ren's console variables (defaults 1 and 0.05),
+// pushed in by the host each frame. LT_NOSUNLIGHT=1 = no sun on models, as
+// before (says so).
+void  LTWorldSetSunDir(const float* pDir3);
+void  LTWorldSetSunColor(const float* pRGB255);
+void  LTWorldGetSun(float* pDir3, float* pRGB255);
+void  LTWorldSetSunRule(bool bApply, float fVariance);
+bool  LTSunlightEnabled();
+
 // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option -- console
 // EnvMapEnable (d3d.ren default 0; the user's config 1) -- and the level's
 // chrome map, the console line `EnvMap <dtx>` the game runs at every level
@@ -410,6 +424,16 @@ struct LTDynamicModel
     // with no client handle). See LTWorld_SetModelHook.
     void*        m_hHookObj = 0;
     unsigned int m_nObjFlags = 0;
+
+    // ⚠️ THE SUN: how much of this object sees the sky towards it, kept ON THE
+    // OBJECT for as long as it lives -- where it was worked out (x, y, z), then
+    // the amount, -1 until the first draw. Null = no sun on this model. The
+    // original works it out once, and again only for a FLAG2_DYNAMICDIRLIGHT
+    // object that has moved (the view weapon, the vehicles); m_fRadius is the
+    // object's, |dims| + 0.1. See CLTWorldScene::SunAmount.
+    float*       m_pSun4 = 0;
+    bool         m_bSunFollows = false;
+    float        m_fRadius = 0.0f;
 };
 
 // ⚠️ ILTClient::SetModelHook (5fm) -- the game's per-model render callback
@@ -752,6 +776,17 @@ public:
     // The sky box (SkyDef: its corners, and the box the eye moves in); false
     // when the level sets none.
     bool                GetSkyDef(float* pMin3, float* pMax3, float* pViewMin3, float* pViewMax3) const;
+
+    // ⚠️ THE SUN TEST (d3d.ren 0x1001be00): does a line from here, twice the
+    // world's size along pRay3, first meet a SKY surface of the main world? Only
+    // solid polygons met from their front count, so a point outside the level
+    // or a line that leaves it through nothing sees no sky.
+    bool                SeesSky(const float* pFrom3, const float* pRay3) const;
+    // How much of an object is in the sun, 0..1 (d3d.ren 0x1001bae4): its two
+    // edges across the light, and where they disagree the boundary between
+    // them, halved down to fVariance. fVariance 0 = one test at the centre.
+    float               SunAmount(const float* pPos3, const float* pRight3, float fRadius,
+                                  const float* pSunDir3, float fVariance) const;
 
     // The light animations' run-time state is the one thing the game writes
     // here (ILTLightAnim, ltworldscene.cpp -- HANDOVER 5fe).
@@ -1201,7 +1236,15 @@ private:
     void                BuildModelLights();
     void                ComputeModelLighting(const float* pPos3,
                                              LTModelDraw::LTModelLighting& out,
-                                             bool bTrace) const;
+                                             bool bTrace, float* pDynAmbient3 = 0) const;
+    void                AddSun(const LTDynamicModel& d, const float* pWorld16,
+                               const float* pDynAmbient3, bool bTrace,
+                               LTModelDraw::LTModelLighting& io) const;
+    // The main world's solid polygons, for SeesSky: built at load.
+    struct SunPoly { float m_N[3], m_fDist, m_C[3], m_fR2; unsigned m_nFirst, m_nVerts; bool m_bSky; };
+    void                BuildSunPolys();
+    std::vector<SunPoly>                    m_SunPolys;
+    std::vector<float>                      m_SunVerts;     // x y z
     std::vector<ModelLight>                 m_ModelLights;
     float                                   m_WorldAmbient[3];  // 0..255
 

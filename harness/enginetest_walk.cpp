@@ -229,6 +229,135 @@ int main(int argc, char** argv)
 
     // ================= props that ride on doors ====================== //
     // ================= front-to-back ordering ======================== //
+    printf("\n--- the sun on models ---\n");
+    {
+        float d[3], c[3];
+        LTWorldGetSun(d, c);
+        check(fabsf(d[0]) < 1e-6f && fabsf(d[1] + 0.894427f) < 1e-5f && fabsf(d[2] + 0.447214f) < 1e-5f
+              && c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f,
+              "before anyone sets one: the original's direction (0,-2,-1), and no colour");
+        const float z[3] = { 0, 0, 0 }, two[3] = { 0, 0, 2 };
+        LTWorldSetSunDir(two); LTWorldGetSun(d, 0);
+        check(d[0] == 0.0f && d[1] == 0.0f && d[2] == 1.0f, "a direction is made unit length");
+        LTWorldSetSunDir(z); LTWorldGetSun(d, 0);
+        check(d[0] == 1.0f && d[1] == 0.0f && d[2] == 0.0f,
+              "a zero direction (time of day off) becomes (1,0,0), as in the original");
+
+        // M01S01's own sun, from its StaticSunLight's forward.
+        const float sun[3] = { -0.4774f, -0.7193f, -0.5049f };
+
+        // ⚠️ AGAINST A SECOND WAY OF ASKING: every triangle of every polygon,
+        // crossed one by one, instead of SeesSky's plane and edges.
+        const LTWorldModelHeader* pMain = 0;
+        for (size_t m = 0; m < scene.GetWorld().GetModels().size(); ++m)
+            if (LTIsMainWorldBSP(scene.GetWorld().GetModels()[m])) pMain = &scene.GetWorld().GetModels()[m];
+        int nSky = 0, nNot = 0, nWrong = 0;
+        const std::vector<LTWorldObject>& ob = scene.GetWorld().GetObjects();
+        for (size_t i = 0; pMain && i < ob.size() && nSky + nNot < 300; i += 7)
+        {
+            float p[3];
+            if (!ob[i].GetPos(p)) continue;
+            p[1] += 13.0f;
+            const float ray[3] = { -sun[0] * 60000.0f, -sun[1] * 60000.0f, -sun[2] * 60000.0f };
+            float best = 1.0f; bool bSky = false;
+            for (size_t q = 0; q < pMain->m_Polys.size(); ++q)
+            {
+                const LTWorldPoly& po = pMain->m_Polys[q];
+                const unsigned nF = pMain->m_Surfaces[po.m_nSurface].m_nFlags;
+                if (!(nF & 1u)) continue;
+                for (size_t v = 2; v < po.m_Verts.size(); ++v)
+                {
+                    const float* A = pMain->m_Points[po.m_Verts[0].m_nPoint].m_Pos;
+                    const float* B = pMain->m_Points[po.m_Verts[v-1].m_nPoint].m_Pos;
+                    const float* C = pMain->m_Points[po.m_Verts[v].m_nPoint].m_Pos;
+                    double e1[3], e2[3], h[3], s0[3], qq[3];
+                    for (int k = 0; k < 3; ++k) { e1[k] = B[k]-A[k]; e2[k] = C[k]-A[k]; s0[k] = p[k]-A[k]; }
+                    h[0] = ray[1]*e2[2]-ray[2]*e2[1]; h[1] = ray[2]*e2[0]-ray[0]*e2[2]; h[2] = ray[0]*e2[1]-ray[1]*e2[0];
+                    const double a = e1[0]*h[0]+e1[1]*h[1]+e1[2]*h[2];
+                    if (!(a > 1e-9)) continue;                  // from behind, or along it
+                    const double u = (s0[0]*h[0]+s0[1]*h[1]+s0[2]*h[2]) / a;
+                    qq[0] = s0[1]*e1[2]-s0[2]*e1[1]; qq[1] = s0[2]*e1[0]-s0[0]*e1[2]; qq[2] = s0[0]*e1[1]-s0[1]*e1[0];
+                    const double w = (ray[0]*qq[0]+ray[1]*qq[1]+ray[2]*qq[2]) / a;
+                    const double t = (e2[0]*qq[0]+e2[1]*qq[1]+e2[2]*qq[2]) / a;
+                    if (u < 0 || w < 0 || u + w > 1 || t <= 0 || t >= best) continue;
+                    best = (float)t; bSky = (nF & 16u) != 0;
+                }
+            }
+            const bool bGot = scene.SeesSky(p, ray);
+            (bSky ? nSky : nNot)++;
+            if (bGot != bSky) ++nWrong;
+        }
+        printf("        %d places: %d see the sky towards the sun, %d do not, %d disagree\n", nSky + nNot, nSky, nNot, nWrong);
+        check(nSky > 10 && nNot > 10, "M01S01 has places in the sun and places in the shade");
+        check(nWrong <= 1, "the sky test agrees with a second way of asking");
+
+        // The partly shaded bystander: his amount is the share of the line
+        // across him that sees the sky.
+        const float at2[3] = { -544.0f, 181.0f, -1040.0f }, right[3] = { 1, 0, 0 };
+        const float r = 63.0f, amt = scene.SunAmount(at2, right, r, sun, 0.05f);
+        const float perp[3] = { 0.0f, -sun[2] * r, sun[1] * r };        // right x sun
+        const float up[3] = { -sun[0] * 60000.0f, -sun[1] * 60000.0f, -sun[2] * 60000.0f };
+        int nLit = 0;
+        for (int k = 0; k < 200; ++k)
+        {
+            const float f = (k + 0.5f) / 100.0f - 1.0f;
+            const float q[3] = { at2[0] + perp[0]*f, at2[1] + perp[1]*f, at2[2] + perp[2]*f };
+            if (scene.SeesSky(q, up)) ++nLit;
+        }
+        printf("        the bystander at the corner: amount %.3f, sampled %.3f\n", amt, nLit / 200.0f);
+        check(amt > 0.0f && amt < 1.0f && fabsf(amt - nLit / 200.0f) < 0.06f,
+              "a model at the edge of a shadow is lit by the share of it that sees the sky");
+        const float one = scene.SunAmount(at2, right, r, sun, 0.0f);
+        check(one == 0.0f || one == 1.0f, "with ModelSunVariance 0 it is one test: all or nothing");
+
+        // Drawn: the same man, in the sun.
+        struct One : public ILTWorldDynamicObjects
+        {
+            float m_Sun[4]; float m_Pos[3]; bool m_bNoLight, m_bFollows;
+            One() : m_bNoLight(false), m_bFollows(false) { m_Sun[0] = m_Sun[1] = m_Sun[2] = 0.0f; m_Sun[3] = -1.0f;
+                                        m_Pos[0] = -608.0f; m_Pos[1] = 181.0f; m_Pos[2] = -1056.0f; }
+            unsigned int Count() const override { return 1; }
+            bool Get(unsigned int, LTDynamicModel& o) const override
+            {
+                o.sModel = "chars\\models\\MaleBystander_Casual.abc";
+                o.sSkins = "chars\\skins\\MaleBystander_Casual1.dtx";
+                for (int k = 0; k < 3; ++k) o.m_Pos[k] = m_Pos[k];
+                o.m_pSun4 = const_cast<float*>(m_Sun); o.m_fRadius = 63.0f; o.m_bNoLight = m_bNoLight;
+                o.m_bSunFollows = m_bFollows;
+                return true;
+            }
+        } man;
+        const int SW = 160, SH = 120;
+        std::vector<unsigned char> pA(SW*SH*4), pB(SW*SH*4);
+        std::vector<float> zb(SW*SH);
+        const float e2[3] = { -608.0f, 200.0f, -1180.0f }, a2[3] = { -608.0f, 190.0f, -1056.0f };
+        const float rgb[3] = { 200.0f, 100.0f, 50.0f };
+        auto draw = [&](std::vector<unsigned char>& o) {
+            man.m_Sun[3] = -1.0f;
+            scene.Render(&o[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man); };
+        LTWorldSetSunDir(sun);
+        LTWorldSetSunColor(z);  draw(pA);
+        check(man.m_Sun[3] == -1.0f, "a black sun is no sun: nothing is even worked out");
+        LTWorldSetSunColor(rgb); draw(pB);
+        check(man.m_Sun[3] == 1.0f && pA != pB, "a man in the open is all in the sun, and drawn differently");
+        man.m_Pos[1] += 1000000.0f;
+        scene.Render(&pB[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man);
+        check(man.m_Sun[3] == 1.0f, "...worked out once: moving does not change it");
+        man.m_bFollows = true;
+        scene.Render(&pB[0], &zb[0], SW, SH, e2, a2, 1.4f, 0, &man);
+        check(man.m_Sun[3] == 0.0f, "...except FLAG2_DYNAMICDIRLIGHT (the view weapon): far outside the level, no sky");
+        man.m_bFollows = false;
+        man.m_Pos[1] -= 1000000.0f;
+        LTWorldSetSunRule(false, 0.05f); draw(pB);
+        check(pA == pB, "ModelApplySun 0: no sun");
+        LTWorldSetSunRule(true, 0.05f);
+        man.m_bNoLight = true;
+        LTWorldSetSunColor(z);   draw(pA);
+        LTWorldSetSunColor(rgb); draw(pB);
+        check(pA == pB, "FLAG_NOLIGHT: no sun");
+        LTWorldSetSunColor(z);
+    }
+
     printf("\n--- front-to-back ordering ---\n");
     {
         const int SW = 256, SH = 192;

@@ -127,6 +127,14 @@ void            LTServerHost_NewSession();
 // not something the host can predict at startup.
 bool            LTServerHost_TakeWorldStarted();
 
+// ⚠️ THE LEVEL'S SUN, once per ILTServer::SetGlobalLightObject and not before
+// the client is in the world: the way it shines (the object's forward), its
+// colour 0..255 and its BrightScale. lithtech.exe sends these AFTER the game's
+// queued messages, and that order decides: with the time of day off the game's
+// own MID_TIMEOFDAYCOLOR sets a zero direction, and the level's must win. The
+// host calls it after LTMessage_PumpClient.
+bool            LTServerHost_TakeSun(float* pDir3, float* pRGB255, float* pfBright);
+
 // ⚠️ DELIVER A COMMAND TRANSITION TO THE SERVER SHELL. The client shell gets
 // its own OnCommandOn from the host's frame loop; this is the other half.
 // Does nothing when no server is running, which is the normal state in menus.
