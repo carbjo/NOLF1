@@ -462,7 +462,7 @@ vertex VOut vs_skin(uint vid [[vertex_id]],
             }
             cc += s.color[li].rgb * dd;
         }
-        rgb = min(cc, float3(1.0));
+        rgb = clamp(cc, 0.0, 1.0);
     }
     else
     {

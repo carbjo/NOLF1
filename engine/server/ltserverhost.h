@@ -232,6 +232,7 @@ void            LTServerHost_SetCommandQuery(LTServerCommandFn fn);
 // visible) -- installed into the world renderer by the host.
 int             LTServerHost_WorldObjectLive(unsigned int nWorldIndex);
 bool            LTServerHost_WorldObjectPose(unsigned int nWorldIndex, float* pPos3, float* pQuat4);
+bool            LTServerHost_WorldObjectLook(unsigned int nWorldIndex, struct LTDynamicModel& io);
 bool            LTServerHost_WorldObjectAnim(unsigned int nWorldIndex, int* pnAnim, float* pfSeconds, bool* pbLoop);
 
 // Per-class object and MID_UPDATE counts. See CLTServerObjects::DumpClassCensus.

@@ -3411,6 +3411,16 @@ namespace
     }
 
     // LT_OLDMODELLIGHT=1 -- the invented light, for an A/B. Announces itself.
+    // LT_NOLIGHTSCALE=1 = the light on a model takes no notice of its scale (old).
+    bool LightScaleOff()
+    {
+        static const bool s_b = []() {
+            const bool b = (getenv("LT_NOLIGHTSCALE") != 0);
+            if (b) { printf("[MODELLIGHT] LT_NOLIGHTSCALE=1 -- a scaled model lit as if it were not scaled (old)\n"); fflush(stdout); }
+            return b; }();
+        return s_b;
+    }
+
     bool OldModelLight()
     {
         static const bool b = (getenv("LT_OLDMODELLIGHT") != 0);
@@ -4278,7 +4288,8 @@ float CLTWorldScene::SunAmount(const float* p, const float* pRight3, float r,
 // The light is then doubled while `Saturate` is set (ModelSaturation 2). The
 // light in `io` is doubled already, so the sun is doubled here. Written as one more light whose colour is that
 // DIFFERENCE, which may be negative, both backends' vertex rule gives exactly
-// the line above -- and it never goes below 0, because the sun's colour doesn't.
+// the line above. It goes below 0 only on a scaled model (LTWorldLightsThroughScale),
+// where both backends stop at black.
 //
 // Every other light comes after the sun and is added whole. (The fitted rule
 // folds some of this frame's dynamic lights into the ambient; pDynAmbient3 is
@@ -4297,7 +4308,9 @@ void CLTWorldScene::AddSun(const LTDynamicModel& d, const float* W, const float*
     if (S[3] < 0.0f || (d.m_bSunFollows && (fabsf(d.m_Pos[0] - S[0]) > fEps || fabsf(d.m_Pos[1] - S[1]) > fEps
                                             || fabsf(d.m_Pos[2] - S[2]) > fEps)))
     {
-        const float right[3] = { W[0], W[4], W[8] };
+        // The original's matrix has the scale in it, this one has not.
+        const float sx = LightScaleOff() ? 1.0f : d.m_Scale[0];
+        const float right[3] = { W[0] * sx, W[4] * sx, W[8] * sx };
         for (int k = 0; k < 3; ++k) S[k] = d.m_Pos[k];
         S[3] = SunAmount(d.m_Pos, right, d.m_fRadius, s_SunDir, s_fSunVariance);
         if (bTrace)
@@ -5362,6 +5375,147 @@ bool LTWorldScene_ProbeDump(const char* pBase)
     return true;
 }
 
+// ⚠️ A SCALED MODEL MOVES THE LIGHTS (d3d.ren 0x1001a310). They are brought into
+// the model's own space with Mat_InverseTransformation (ltmatrix.h:304), which
+// TRANSPOSES the matrix -- the inverse only of one without a scale, and this one
+// has the object's in it. So the scale is applied a second time instead of being
+// taken out: to a model at 2x every light is twice as far away as it is, and the
+// sun, whose direction is never made a unit vector again, counts double. Kept:
+// it is how the game's scaled props looked. LT_NOLIGHTSCALE=1 = without it.
+void LTWorldLightsThroughScale(const float* W, const float* S, LTModelDraw::LTModelLighting& io)
+{
+    if (LightScaleOff() || (S[0] == 1.0f && S[1] == 1.0f && S[2] == 1.0f)) return;
+    auto thru = [&](float* v)
+    {
+        float m[3];
+        for (int c = 0; c < 3; ++c)
+            m[c] = (W[c]*v[0] + W[4+c]*v[1] + W[8+c]*v[2]) * S[c];
+        for (int r = 0; r < 3; ++r) v[r] = W[r*4]*m[0] + W[r*4+1]*m[1] + W[r*4+2]*m[2];
+    };
+    for (int l = 0; l < io.m_nLights; ++l)
+    {
+        if (!(io.m_InvR2[l] > 0.0f)) { thru(io.m_Dir[l]); continue; }       // the sun
+        float* P = io.m_Pos[l];
+        thru(P);
+        const float n = sqrtf(P[0]*P[0] + P[1]*P[1] + P[2]*P[2]);
+        for (int k = 0; k < 3; ++k) io.m_Dir[l][k] = n > 0.0f ? -P[k] / n : 0.0f;
+    }
+}
+
+// ⚠️ ONE MODEL'S LIGHT, whoever draws it: the game-spawned ones (PrepareDynamic)
+// and the level's own props (LightProp) -- the original has one rule for both.
+// pHookCol3 / pHookAdd3 are what RunModelHook handed back. False = the caller
+// draws with the old fixed light. LT_LIGHTTRACE=<substr> prints what one model
+// received, once per distinct position bucket.
+bool CLTWorldScene::LightModel(const LTDynamicModel& d, const CLTABCModel& model, const float* World,
+                               const float* pHookCol3, const float* pHookAdd3,
+                               LTModelDraw::LTModelLighting& ML) const
+{
+    if (OldModelLight()) return false;
+    bool bTrace = false;
+    static const char* s_pLT = getenv("LT_LIGHTTRACE");
+    if (s_pLT)
+    {
+        std::string a = d.sModel, b = s_pLT;
+        for (size_t q = 0; q < a.size(); ++q) a[q] = (char)toupper((unsigned char)a[q]);
+        for (size_t q = 0; q < b.size(); ++q) b[q] = (char)toupper((unsigned char)b[q]);
+        if (a.find(b) != std::string::npos)
+        {
+            static std::set<std::string> seenL;
+            char szK[256];
+            snprintf(szK, sizeof(szK), "%s|%d|%d|%d", d.sModel.c_str(),
+                     (int)(d.m_Pos[0] / 16), (int)(d.m_Pos[1] / 16), (int)(d.m_Pos[2] / 16));
+            bTrace = seenL.insert(szK).second;
+        }
+    }
+    if (d.m_bNoLight && LTNoLightEnabled())
+    {
+        // FLAG_NOLIGHT: the object's own colour (as the hook left it),
+        // nothing from the level.
+        for (int k = 0; k < 3; ++k) ML.m_Ambient[k] = pHookCol3[k];
+        ML.m_nLights = 0;
+        return true;
+    }
+
+    float dynAmb[3] = { 0, 0, 0 };
+    if (FittedModelLight()) FittedModelLighting(d.m_Pos, ML, bTrace, dynAmb);
+    else
+    {
+        float fVis = kDefaultVisRadius;
+        CommandArgs(model.GetCommandString(), "VisRadius", 1, &fVis);
+        ComputeModelLighting(d.m_Pos, fVis, ML, bTrace);
+    }
+    AddSun(d, World, dynAmb, bTrace, ML);
+    if (!FittedModelLight()) LTWorldLightsThroughScale(World, d.m_Scale, ML);
+
+    // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
+    // min(255, light x ObjectColor/255 + LightAdd) per channel, the
+    // light being the level's (ambient + each light x N.L) -- ModelAdd
+    // is NOT in it, it is the LightAdd the hook starts from. The port
+    // folded ModelAdd into the ambient and never applied the colour to
+    // a lit model. With light L, colour c and add a:
+    //     (L_amb + SUM L_i dd) c + a = (L_amb c + a) + SUM (L_i c) dd
+    // so the ambient and each light are scaled here and the clamp
+    // after the sum stays where it is -- both backends unchanged. For
+    // a white model the hook left alone this is the old result
+    // exactly. LT_NOMODELHOOK=1 = the old rule.
+    if (!ModelHookOff())
+    {
+        for (int k = 0; k < 3; ++k)
+            ML.m_Ambient[k] = (ML.m_Ambient[k] - g_ModelAdd[k] / 255.0f) * pHookCol3[k] + pHookAdd3[k];
+        for (int l = 0; l < ML.m_nLights; ++l)
+            for (int k = 0; k < 3; ++k) ML.m_Color[l][k] *= pHookCol3[k];
+    }
+    return true;
+}
+
+// ⚠️ THE LEVEL'S OWN PROPS -- cars, furniture, lamps, trees. They were drawn
+// with a light this port made up: one fixed direction, half ambient, the same
+// in a cellar and at noon. LT_FIXEDPROPLIGHT=1 = that again (says so).
+static bool FixedPropLight()
+{
+    static const bool s_b = []() {
+        const bool b = (getenv("LT_FIXEDPROPLIGHT") != 0);
+        if (b) { printf("[MODELLIGHT] LT_FIXEDPROPLIGHT=1 -- the level's props lit by the port's own fixed light (old)\n"); fflush(stdout); }
+        return b; }();
+    return s_b;
+}
+
+static LTWorldLiveLookFn s_pfnLiveLook = 0;
+void LTWorldScene_SetLiveLookQuery(LTWorldLiveLookFn fn) { s_pfnLiveLook = fn; }
+
+// What the light depends on besides the place: the object's colour, whether it
+// takes light at all, its share of the sun, the hook's say. From the running
+// game; from the world file where no game runs (walk mode), as Prop.cpp has it.
+void CLTWorldScene::AskPropLook(size_t i, const std::string& sModel, int nBlendOp,
+                                const float* pPos3, const float* pScale3, PropLook& out) const
+{
+    out.m_bLit = !FixedPropLight();
+    out.m_bTexture = true;
+    if (!out.m_bLit) return;
+    LTDynamicModel& d = out.m_D;
+    d.sModel = sModel;
+    for (int k = 0; k < 3; ++k) { d.m_Pos[k] = pPos3[k]; d.m_Scale[k] = pScale3[k]; }
+    if (!s_pfnLiveLook || !s_pfnLiveLook((unsigned int)i, d))
+    {
+        d.m_bNoLight = (nBlendOp != 0);
+        const LTWorldObject& o = m_World.GetObjects()[i];
+        if (o.m_sType != "PropType")
+            if (const LTWorldProperty* pC = o.Find("ObjectColor"))
+                for (int k = 0; k < 3; ++k) d.m_Colour[k] = pC->m_Vec[k] / 255.0f;
+    }
+    const HookOut h = RunModelHook(d);
+    out.m_bTexture = h.bTexture;
+    for (int k = 0; k < 3; ++k) { out.m_Col[k] = h.col[k]; out.m_Add[k] = h.add[k]; }
+}
+
+const LTModelDraw::LTModelLighting* CLTWorldScene::LightProp(PropLook& l, const CLTABCModel& model,
+                                                             const float* pWorld16) const
+{
+    if (!l.m_bLit) return 0;
+    return LightModel(l.m_D, model, pWorld16, l.m_Col, l.m_Add, l.m_Light) ? &l.m_Light : 0;
+}
+
 // ⚠️ ONE GAME-SPAWNED MODEL, READY TO DRAW -- shared by BOTH backends.
 //
 // Everything pass 3b decides about a character -- which cached model, where it
@@ -5594,66 +5748,9 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     }
 
 
-    // ⚠️ THE LEVEL'S LIGHT at this object -- see
-    // ComputeModelLighting. LT_LIGHTTRACE=<substr> prints what one model
-    // received, once per distinct position bucket.
+    // ⚠️ THE LEVEL'S LIGHT at this object -- the props' rule too.
     LTModelDraw::LTModelLighting ML;
-    bool bML = !OldModelLight();
-    if (bML)
-    {
-        bool bTrace = false;
-        if (const char* pLT = getenv("LT_LIGHTTRACE"))
-        {
-            std::string a = d.sModel, b = pLT;
-            for (size_t q = 0; q < a.size(); ++q) a[q] = (char)toupper((unsigned char)a[q]);
-            for (size_t q = 0; q < b.size(); ++q) b[q] = (char)toupper((unsigned char)b[q]);
-            if (a.find(b) != std::string::npos)
-            {
-                static std::set<std::string> seenL;
-                char szK[256];
-                snprintf(szK, sizeof(szK), "%s|%d|%d|%d", d.sModel.c_str(),
-                         (int)(d.m_Pos[0] / 16), (int)(d.m_Pos[1] / 16), (int)(d.m_Pos[2] / 16));
-                bTrace = seenL.insert(szK).second;
-            }
-        }
-        if (d.m_bNoLight && LTNoLightEnabled())
-        {
-            // FLAG_NOLIGHT: the object's own colour (as the hook left it),
-            // nothing from the level.
-            for (int k = 0; k < 3; ++k) ML.m_Ambient[k] = hook.col[k];
-            ML.m_nLights = 0;
-        }
-        else
-        {
-            float dynAmb[3] = { 0, 0, 0 };
-            if (FittedModelLight()) FittedModelLighting(d.m_Pos, ML, bTrace, dynAmb);
-            else
-            {
-                float fVis = kDefaultVisRadius;
-                CommandArgs(pM->m_Model.GetCommandString(), "VisRadius", 1, &fVis);
-                ComputeModelLighting(d.m_Pos, fVis, ML, bTrace);
-            }
-            AddSun(d, World, dynAmb, bTrace, ML);
-            // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
-            // min(255, light x ObjectColor/255 + LightAdd) per channel, the
-            // light being the level's (ambient + each light x N.L) -- ModelAdd
-            // is NOT in it, it is the LightAdd the hook starts from. The port
-            // folded ModelAdd into the ambient and never applied the colour to
-            // a lit model. With light L, colour c and add a:
-            //     (L_amb + SUM L_i dd) c + a = (L_amb c + a) + SUM (L_i c) dd
-            // so the ambient and each light are scaled here and the clamp
-            // after the sum stays where it is -- both backends unchanged. For
-            // a white model the hook left alone this is the old result
-            // exactly. LT_NOMODELHOOK=1 = the old rule.
-            if (!ModelHookOff())
-            {
-                for (int k = 0; k < 3; ++k)
-                    ML.m_Ambient[k] = (ML.m_Ambient[k] - g_ModelAdd[k] / 255.0f) * hook.col[k] + hook.add[k];
-                for (int l = 0; l < ML.m_nLights; ++l)
-                    for (int k = 0; k < 3; ++k) ML.m_Color[l][k] *= hook.col[k];
-            }
-        }
-    }
+    const bool bML = LightModel(d, pM->m_Model, World, hook.col, hook.add, ML);
 
     // ⚠️ LT_ANIMTRACE=<substr> -- WHICH ANIMATION AND KEYFRAME a model is
     // drawn in, every frame. A pose that is wrong in game and right in
@@ -6480,7 +6577,9 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
                 if (!SphereVisibleNow(pos, r * s)) continue;
             }
 
-            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp);
+            PropLook look;
+            AskPropLook(i, sModelName, nBlendOp, pos, scale, look);
+            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp, !look.m_bTexture);
             if (!pM) continue;
 
             // ⚠️ TWO MATRICES, and the difference is the scale. `World` is the
@@ -6620,7 +6719,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
                 t, pM->m_Model, ObjMVP, World,
                 pM->m_nSkins ? pM->m_Skins : 0, pM->m_nSkins, 0, false,
                 PropPose(i, pM),
-                0, false, 0, LTPropMirrorModel(),
+                0, false, LightProp(look, pM->m_Model, World), LTPropMirrorModel(),
                 (bChromeOK && !bTranslucentPass && ObjectChrome(i)) ? &chrome : 0);   // 5en
 
             ++st.m_nObjects;

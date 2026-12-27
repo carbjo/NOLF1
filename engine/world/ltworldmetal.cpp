@@ -1437,7 +1437,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 if (!SphereVisibleNow(pos, r * s)) continue;
             }
 
-            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp);
+            PropLook look;                  // the software pass's light, not re-derived
+            AskPropLook(i, sModelName, nBlendOp, pos, scale, look);
+            CachedModel* pM = GetModel(sModelName, sSkinName, bCK, fAlpha, nBlendOp, !look.m_bTexture);
             if (!pM) continue;
 
             ensureSkins(pM);
@@ -1520,12 +1522,13 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             // site in ltworldrender.cpp; this must not re-derive it.
             const LTModelDraw::LTModelChrome* pChrome =
                 (bChromeOK && !bTranslucentPass && ObjectChrome(i)) ? &chrome : 0;     // 5en
-            if (pChrome || !gpuDraw(pM, ObjMVP, World, PropPose(i, pM), 0, LTPropMirrorModel()))
+            const LTModelDraw::LTModelLighting* pLight = LightProp(look, pM->m_Model, World);
+            if (pChrome || !gpuDraw(pM, ObjMVP, World, PropPose(i, pM), pLight, LTPropMirrorModel()))
             {
                 batch.SetChrome(pChrome ? pChrome->m_pEnv : 0);
                 LTModelDraw::Draw(dummy, pM->m_Model, ObjMVP, World,
                                   pM->m_nSkins ? pM->m_Skins : 0, pM->m_nSkins,
-                                  0, false, PropPose(i, pM), &batch, false, 0, LTPropMirrorModel(),
+                                  0, false, PropPose(i, pM), &batch, false, pLight, LTPropMirrorModel(),
                                   pChrome);
                 batch.SetChrome(0);
             }

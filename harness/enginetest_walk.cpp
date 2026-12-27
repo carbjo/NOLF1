@@ -436,6 +436,76 @@ int main(int argc, char** argv)
         check(got[0] == 0.0f && got[1] == 0.0f && got[2] == 0.0f, "no level: black");
     }
 
+    printf("\n--- the light on the level's own props ---\n");
+    {
+        // A light 100 up from a model turned a quarter round, and a sun from
+        // above: at 2x the light is 200 away and the sun counts double.
+        float w[16] = { 0,0,1,0, 0,1,0,0, -1,0,0,0, 0,0,0,1 };
+        LTModelDraw::LTModelLighting L; memset(&L, 0, sizeof L);
+        L.m_nLights = 2; L.m_InvR2[0] = 1.0f / 90000.0f; L.m_Pos[0][1] = 100.0f; L.m_Dir[0][1] = -1.0f;
+        L.m_Dir[1][1] = -1.0f;
+        const float s1[3] = { 1, 1, 1 }, s2[3] = { 2, 2, 2 }, sx[3] = { 3, 1, 1 };
+        LTModelDraw::LTModelLighting A = L, B = L, C = L;
+        LTWorldLightsThroughScale(w, s1, A); LTWorldLightsThroughScale(w, s2, B);
+        check(!memcmp(&A, &L, sizeof L), "a model at its own size: the lights stay where they are");
+        check(fabsf(B.m_Pos[0][1] - 200.0f) < 1e-3f && fabsf(B.m_Dir[0][1] + 1.0f) < 1e-5f
+              && B.m_InvR2[0] == L.m_InvR2[0] && fabsf(B.m_Dir[1][1] + 2.0f) < 1e-5f,
+              "at 2x: the light twice as far, its reach the same, the sun double (the original's transpose)");
+        // 3x along the model's own x, which this turn points along the world's z.
+        C.m_Pos[0][0] = 10.0f; C.m_Pos[0][1] = 0.0f; C.m_Pos[0][2] = 10.0f;
+        LTWorldLightsThroughScale(w, sx, C);
+        check(fabsf(C.m_Pos[0][0] - 10.0f) < 1e-3f && fabsf(fabsf(C.m_Pos[0][2]) - 30.0f) < 1e-3f,
+              "a scale along one side works along the MODEL's side, not the world's");
+
+        // Drawn: a prop of this level, as the running game describes it.
+        static LTDynamicModel s_Say; static float s_Sun[4]; static int s_nAsked;
+        const LTWorldLiveLookFn fn = [](unsigned int, LTDynamicModel& o) -> bool {
+            ++s_nAsked;
+            for (int k = 0; k < 3; ++k) o.m_Colour[k] = s_Say.m_Colour[k];
+            o.m_bNoLight = s_Say.m_bNoLight; o.m_pSun4 = s_Sun; o.m_fRadius = 40.0f;
+            return true; };
+        const std::vector<LTWorldObject>& ob = scene.GetWorld().GetObjects();
+        const int SW = 160, SH = 120;
+        std::vector<unsigned char> pFile(SW*SH*4), pBlack(SW*SH*4), pWhite(SW*SH*4), pRed(SW*SH*4), pAgain(SW*SH*4);
+        std::vector<float> zb(SW*SH);
+        const float at3[3] = { -608.0f, 190.0f, -1056.0f };
+        float best = 3.4e38f, e2[3] = { 0, 0, 0 }, a2[3] = { 0, 0, 0 };
+        for (size_t i = 0; i < ob.size(); ++i)
+        {
+            std::string m, k;
+            if (ob[i].m_sType != "PropType" || !scene.ResolveObjectModel(i, m, k)) continue;
+            const LTWorldProperty* pP = ob[i].Find("Pos");
+            if (!pP) continue;
+            float d2 = 0.0f; for (int c = 0; c < 3; ++c) d2 += (pP->m_Vec[c]-at3[c])*(pP->m_Vec[c]-at3[c]);
+            if (d2 < best) { best = d2; for (int c = 0; c < 3; ++c) { a2[c] = pP->m_Vec[c]; e2[c] = a2[c]; } e2[0] += 70.0f; e2[1] += 50.0f; e2[2] += 70.0f; }
+        }
+        auto draw = [&](std::vector<unsigned char>& o) { scene.Render(&o[0], &zb[0], SW, SH, e2, a2, 1.4f); };
+        auto sum = [&](const std::vector<unsigned char>& o, int c) { long long n = 0; for (size_t i = c; i < o.size(); i += 4) n += o[i]; return n; };
+        draw(pFile);
+        LTWorldScene_SetLiveLookQuery(fn);
+        for (int k = 0; k < 3; ++k) s_Say.m_Colour[k] = 0.0f;
+        s_Say.m_bNoLight = false; s_Sun[3] = -1.0f; draw(pBlack);
+        for (int k = 0; k < 3; ++k) s_Say.m_Colour[k] = 1.0f;
+        draw(pWhite);
+        s_Say.m_Colour[1] = s_Say.m_Colour[2] = 0.0f; draw(pRed);
+        printf("        asked %d times; red channel %lld black, %lld white, %lld red; green %lld black, %lld red\n",
+               s_nAsked, sum(pBlack,0), sum(pWhite,0), sum(pRed,0), sum(pBlack,1), sum(pRed,1));
+        check(s_nAsked > 0 && sum(pWhite,0) > sum(pBlack,0) && sum(pWhite,1) > sum(pBlack,1),
+              "a prop is drawn in the colour the game gave it");
+        check(sum(pRed,0) == sum(pWhite,0) && sum(pRed,1) == sum(pBlack,1), "...each channel by its own");
+        check(s_Sun[3] == -1.0f, "no sun in the level: none worked out for a prop");
+        const float sun[3] = { -0.4774f, -0.7193f, -0.5049f }, rgb[3] = { 200.0f, 100.0f, 50.0f }, z[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; ++k) s_Say.m_Colour[k] = 1.0f;
+        LTWorldSetSunDir(sun); LTWorldSetSunColor(rgb); draw(pAgain);
+        check(s_Sun[3] >= 0.0f, "with one: worked out, and kept on the object");
+        s_Say.m_bNoLight = true; draw(pRed);
+        LTWorldSetSunColor(z); draw(pAgain);
+        check(pRed == pAgain && pAgain != pWhite, "FLAG_NOLIGHT: its own colour, whatever the level's light");
+        LTWorldScene_SetLiveLookQuery(0);
+        draw(pAgain);
+        check(pAgain == pFile, "no running game: the world file's answer again");
+    }
+
     printf("\n--- front-to-back ordering ---\n");
     {
         const int SW = 256, SH = 192;

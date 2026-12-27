@@ -967,7 +967,7 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
                     }
                     for (int k = 0; k < 3; ++k) c[k] += pLighting->m_Color[li][k] * dd;
                 }
-                for (int k = 0; k < 3; ++k) if (c[k] > 1.0f) c[k] = 1.0f;
+                for (int k = 0; k < 3; ++k) c[k] = c[k] > 1.0f ? 1.0f : (c[k] < 0.0f ? 0.0f : c[k]);
                 vc.m_RGB[0] = c[0]; vc.m_RGB[1] = c[1]; vc.m_RGB[2] = c[2];
             }
             else

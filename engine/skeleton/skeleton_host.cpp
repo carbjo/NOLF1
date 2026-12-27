@@ -3907,6 +3907,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             LTWorldScene_SetLiveQuery(&LTServerHost_WorldObjectLive);
             LTWorldScene_SetLivePoseQuery(&LTServerHost_WorldObjectPose);
             LTWorldScene_SetLiveAnimQuery(&LTServerHost_WorldObjectAnim);
+            LTWorldScene_SetLiveLookQuery(&LTServerHost_WorldObjectLook);
             LTServerHost_SetSoundQueries(&LTHost_SrvSndDone,
                                          &LTHost_SrvSndDuration,
                                          &LTHost_SndKill,

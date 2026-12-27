@@ -1236,6 +1236,24 @@ private:
     };
     bool                PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                                        DynamicDraw& out);
+    bool                LightModel(const LTDynamicModel& d, const CLTABCModel& model, const float* pWorld16,
+                                   const float* pHookCol3, const float* pHookAdd3,
+                                   LTModelDraw::LTModelLighting& out) const;
+
+    // ---- the light on one of the level's own props, for EITHER backend -- //
+    // Asked before the model is fetched (the hook can take its texture off),
+    // lit once its matrix is known. LightProp: null = the old fixed light.
+    struct PropLook
+    {
+        bool                            m_bLit, m_bTexture;
+        LTDynamicModel                  m_D;
+        float                           m_Col[3], m_Add[3];
+        LTModelDraw::LTModelLighting    m_Light;
+    };
+    void                AskPropLook(size_t i, const std::string& sModel, int nBlendOp, const float* pPos3,
+                                    const float* pScale3, PropLook& out) const;
+    const LTModelDraw::LTModelLighting* LightProp(PropLook& io, const CLTABCModel& model,
+                                                  const float* pWorld16) const;
 
     // ⚠️ THE LEVEL'S LIGHT GRID (d3d.ren's MainWorld+0xfc) and the lights that
     // are not in it -- see BuildLightGrid.
@@ -1619,5 +1637,15 @@ bool LTWorldScene_LivePose(size_t nWorldIndex, float* pPos3, float* pQuat4);
 // loops. False when there is no live object (walk mode).
 typedef bool (*LTWorldLiveAnimFn)(unsigned int nWorldIndex, int* pnAnim, float* pfSeconds, bool* pbLoop);
 void LTWorldScene_SetLiveAnimQuery(LTWorldLiveAnimFn fn);
+
+// ⚠️ AND WHAT ITS LIGHT DEPENDS ON: colour, FLAG_NOLIGHT, the sun it was found to
+// stand in, its size, the handle the model hook asks about. Fills only those
+// of `io`. False when there is no live object (walk mode).
+typedef bool (*LTWorldLiveLookFn)(unsigned int nWorldIndex, LTDynamicModel& io);
+void LTWorldScene_SetLiveLookQuery(LTWorldLiveLookFn fn);
+
+// The lights on a model as its own scale (3 floats) moves them; pWorld16 is its
+// matrix without the scale. Public for the test.
+void LTWorldLightsThroughScale(const float* pWorld16, const float* pScale3, LTModelDraw::LTModelLighting& io);
 
 #endif // __LT_WORLD_RENDER_H__

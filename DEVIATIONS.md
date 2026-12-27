@@ -27,7 +27,8 @@ At most four lights with a direction of their own light a character or an object
 the rest of the level's light has no direction. Where more than four reach it,
 the original takes them in the order of its own level tree. The port takes the
 four strongest. This happened for 1.6 % of the places objects were drawn at in
-the 61 campaign and training levels. Engine only. No switch for the original.
+the 61 campaign and training levels, and for 1.2 % of the 5557 props placed in
+them. Engine only. No switch for the original.
 
 ### E-021 — a level without a sun has no sun
 A level's sun lights the characters and objects in it. The original never turned

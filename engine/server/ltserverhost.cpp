@@ -6539,6 +6539,15 @@ namespace
         return LT_OK;
     }
 
+    // What the sun on a model needs of its record.
+    void LTHost_SunOf(const CLTServerObjects::Record* p, LTDynamicModel& out)
+    {
+        out.m_pSun4       = p->m_Sun;
+        out.m_bSunFollows = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
+        out.m_fRadius     = sqrtf(p->m_Dims[0]*p->m_Dims[0] + p->m_Dims[1]*p->m_Dims[1]
+                                  + p->m_Dims[2]*p->m_Dims[2]) + 0.1f;
+    }
+
     class LTServerDynamicObjects : public ILTWorldDynamicObjects
     {
     public:
@@ -6696,10 +6705,7 @@ namespace
             // object it draws; here it is made on first draw. Only while a hook
             // is installed (LT_NOMODELHOOK=1: never).
             out.m_nObjFlags = p->m_Flags;
-            out.m_pSun4       = p->m_Sun;
-            out.m_bSunFollows = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
-            out.m_fRadius     = sqrtf(p->m_Dims[0]*p->m_Dims[0] + p->m_Dims[1]*p->m_Dims[1]
-                                      + p->m_Dims[2]*p->m_Dims[2]) + 0.1f;
+            LTHost_SunOf(p, out);
             out.m_hHookObj  = LTWorld_ModelHookInstalled() ? LTReplicate_Ensure((void*)p) : 0;
 
             // ⚠️ THE GAME'S NODE CONTROL lives on the CLIENT mirror of this
@@ -8465,6 +8471,28 @@ int LTServerHost_WorldObjectLive(unsigned int nWorldIndex)
 bool LTServerHost_WorldObjectPose(unsigned int nWorldIndex, float* pPos3, float* pQuat4)
 {
     return g_Objects.WorldPose(nWorldIndex, pPos3, pQuat4);
+}
+
+// See LTWorldScene_SetLiveLookQuery: what the light on world-file object i
+// depends on -- the same as a game-spawned model is told above.
+//
+// ⚠️ THE MODEL HOOK needs a CLIENT MIRROR of the object, and a level has hundreds
+// of props. All three of the game's hooks look at three user flags and leave any
+// other model as it is, so only an object with one of those gets a mirror: a
+// zipcord hook or an intel item, which glow. (ClientServerShared.h:
+// NIGHT_INFRARED 1<<1, MODELADD 1<<6, GLOW 1<<7.)
+bool LTServerHost_WorldObjectLook(unsigned int nWorldIndex, LTDynamicModel& io)
+{
+    const CLTServerObjects::Record* p = g_Objects.WorldRecord(nWorldIndex);
+    if (!p || p->m_bDead) return false;
+    for (int k = 0; k < 3; ++k) io.m_Colour[k] = p->m_Color[k] / 255.0f;
+    io.m_bNoLight  = (p->m_Flags & FLAG_NOLIGHT) != 0;
+    io.m_nObjFlags = p->m_Flags;
+    LTHost_SunOf(p, io);
+    const unsigned int kHookFlags = (1u << 1) | (1u << 6) | (1u << 7);
+    io.m_hHookObj = ((p->m_UserFlags & kHookFlags) && LTWorld_ModelHookInstalled())
+                  ? LTReplicate_Ensure((void*)p) : 0;
+    return true;
 }
 
 // See LTWorldScene_SetLiveAnimQuery: what world-file object i is playing (5cg),
