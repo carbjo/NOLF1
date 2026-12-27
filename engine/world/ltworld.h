@@ -192,6 +192,12 @@ struct LTWorldSurface
     unsigned int    m_nFlags;
     unsigned char   m_Fixed[14];
     std::vector<LTWorldSurfaceEffect> m_Effects;
+
+    // ⚠️ THE "Pan" EFFECT, out of m_Effects: the rates the texture's origin
+    // moves at along P and along Q, per second (LTSurfacePan). Water and
+    // other moving surfaces carry it. Both 0 = the surface stands still.
+    float           m_fPan[2] = { 0.0f, 0.0f };
+
     unsigned short  m_nTrailing;
 
     // ⚠️ THE SURFACE'S PLANE (HANDOVER 5fc), the uint16 at offset 2 of the

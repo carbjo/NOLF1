@@ -269,6 +269,99 @@ int main(int argc, char** argv)
         check(dNow * 3.0 < dThen, "CONTROL: the GPU shows the frame of the moment, not frame 0");
     }
 
+    // ---- A PANNING SURFACE (LTSurfacePan) -------------------------------- //
+    //
+    // ⚠️ TWO SURFACES, BECAUSE THE GPU HAS TWO PATHS. T01S02's waterfall is
+    // see-through and rebuilt every frame; M11S01's Door86 is opaque, so its
+    // triangles would be baked into the static world and stand still. The GPU
+    // is therefore drawn at 0 s FIRST, which is when it bakes. Each is seen
+    // from straight in front of its biggest panning polygon.
+    {
+        struct Case { const char* m_pWorld; const char* m_pModel; const char* m_pWhat; };
+        const Case kCases[2] = {
+            { "WORLDS\\T01S02.DAT", "Door57", "waterfall (blended)" },
+            { "WORLDS\\M11S01.DAT", "Door86", "opaque surface" },
+        };
+        for (int c = 0; c < 2; ++c)
+        {
+            printf("        %s %s, the %s:\n", kCases[c].m_pWorld, kCases[c].m_pModel, kCases[c].m_pWhat);
+            CLTWorld w;
+            check(w.LoadThroughFileMgr(&fm, kCases[c].m_pWorld), "the world loads");
+            const LTWorldSurface* pS = 0;
+            float eP[3] = { 0, 0, 0 }, aP[3] = { 0, 0, 0 }, fBest = 0.0f;
+            const std::vector<LTWorldModelHeader>& mdl = w.GetModels();
+            for (size_t i = 0; i < mdl.size(); ++i)
+            {
+                const LTWorldModelHeader& M = mdl[i];
+                if (M.m_sName != kCases[c].m_pModel) continue;
+                for (size_t q = 0; q < M.m_Polys.size(); ++q)
+                {
+                    const LTWorldPoly& po = M.m_Polys[q];
+                    const LTWorldSurface& sf = M.m_Surfaces[po.m_nSurface];
+                    const LTWorldPlane& pl = M.m_Planes[sf.m_nPlane];
+                    // Drawn, panning, and upright (the camera's up is world up).
+                    if (!LTSurfacePans(sf) || (sf.m_nFlags & 0x14) || fabsf(pl.m_Normal[1]) > 0.5f) continue;
+                    float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f }, d2 = 0.0f;
+                    for (size_t k = 0; k < po.m_Verts.size(); ++k)
+                        for (int r = 0; r < 3; ++r)
+                        {
+                            const float f = M.m_Points[po.m_Verts[k].m_nPoint].m_Pos[r];
+                            if (f < mn[r]) mn[r] = f;
+                            if (f > mx[r]) mx[r] = f;
+                        }
+                    for (int r = 0; r < 3; ++r) d2 += (mx[r] - mn[r]) * (mx[r] - mn[r]);
+                    if (d2 <= fBest) continue;
+                    fBest = d2; pS = &sf;
+                    for (int r = 0; r < 3; ++r)
+                    { aP[r] = 0.5f * (mn[r] + mx[r]); eP[r] = aP[r] + 60.0f * pl.m_Normal[r]; }
+                }
+            }
+            check(pS != 0, "and has an upright panning polygon");
+            if (!pS) continue;
+
+            CLTWorldScene scene;
+            scene.Load(&fm, kCases[c].m_pWorld);
+            std::vector<unsigned char> s0((size_t)W*H*4, 0), s5((size_t)W*H*4, 0), g0((size_t)W*H*4, 0), g5((size_t)W*H*4, 0);
+            LTWorldSetSpriteClock(0.0);
+            scene.Render(&s0[0], &depth[0], W, H, eP, aP, 1.2f);
+            scene.RenderMetalOffscreen(&g0[0], W, H, eP, aP, 1.2f);
+            LTWorldSetSpriteClock(0.7);
+            scene.Render(&s5[0], &depth[0], W, H, eP, aP, 1.2f);
+            scene.RenderMetalOffscreen(&g5[0], W, H, eP, aP, 1.2f);
+            LTWorldSetSpriteClock(0.0);
+
+            long long nRegion = 0; double dNow = 0.0, dThen = 0.0;
+            for (size_t i = 0; i < s0.size(); i += 4)
+            {
+                if (s0[i] == s5[i] && s0[i+1] == s5[i+1] && s0[i+2] == s5[i+2]) continue;
+                ++nRegion;
+                for (int k = 0; k < 3; ++k)
+                {
+                    dNow  += abs((int)g5[i+k] - (int)s5[i+k]);
+                    dThen += abs((int)g5[i+k] - (int)g0[i+k]);
+                }
+            }
+            if (nRegion) { dNow /= (double)(nRegion * 3); dThen /= (double)(nRegion * 3); }
+            printf("        %lld pixels change 0 s -> 0.7 s; GPU at 0.7 s differs %.2f from the software, %.2f from itself at 0 s\n",
+                   nRegion, dNow, dThen);
+            check(nRegion > 1000, "the surface moves (software)");
+            check(dThen > 1.0 && dNow * 2.0 < dThen, "and the GPU moves it to the same place");
+
+            if (c == 0)
+            {
+                // ⚠️ THE RATE BY HAND: "Pan 0 2000" on |Q| 0.128 is 2000 x
+                // 0.128 x 0.128 = 32.768 texels a second, all of it along V,
+                // and DOWN the wall: Q points down and v falls.
+                float u = 1.0f, v = 1.0f;
+                LTWorldSetSpriteClock(1.0);
+                LTSurfacePan(*pS, 256, 256, &u, &v);
+                LTWorldSetSpriteClock(0.0);
+                check(fabsf(u) < 1e-4f && fabsf(v + 32.768f) < 0.01f && pS->m_Q[1] < 0.0f,
+                      "Pan 0 2000 moves the waterfall 32.768 texels a second, downwards");
+            }
+        }
+    }
+
     // ---- A ROTATABLE SPRITE LIES IN ITS OWN PLANE (HANDOVER 5em) -------- //
     //
     // ⚠️ GEOMETRY, SO THE TEST IS EDGE-ON. One sprite 120 units down M01S01's

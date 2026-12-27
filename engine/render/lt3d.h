@@ -368,7 +368,8 @@ struct LT3DTexture
     //   which is why the two world/menu paths are both wired rather than one.
     float                   m_fAlphaRef;
 
-    // ⚠️ EVERY TEXEL IS BELOW m_fAlphaRef -- the texture shows nothing at all.
+    // ⚠️ THE TEXTURE SHOWS NOTHING AT ALL -- no texel's alpha is above 15/255.
+    //   (Not "below m_fAlphaRef": faint glass is, and it is drawn.)
     //
     //   Alpha-testing such a texture erases whatever it is on, so the guard in
     //   ltworldrender refuses to test it and it draws OPAQUE instead. For a

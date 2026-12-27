@@ -220,13 +220,23 @@ namespace
     // half. A texture whose alpha straddles 128 but sits entirely below an
     // authored `alpharef 96` still erases itself, and a guard that disagreed
     // with the test it is guarding would let exactly that through.
-    // Is EVERY texel below the threshold? See LT3DTexture::m_bFullyTransparent.
-    bool FullyTransparentAt(const std::vector<unsigned char>& rgba, float fRef)
+    // Does the texture show NOTHING? See LT3DTexture::m_bFullyTransparent.
+    //
+    // ⚠️ NOT "every texel is below the alpha-test threshold", which this used
+    // to ask. A see-through surface is BLENDED, so an alpha of 64 is a quarter
+    // of a pane of glass, not a hole: the game's faint glass is authored at
+    // 32-111 (Gl0001-4, Gl0093, Gl0125, Gl0131, the cars' windows, some
+    // water), 2,913 polygons in the shipped levels, and none of it was drawn
+    // (T01S02's reception). The original skips SURF_INVISIBLE and nothing else.
+    //
+    // 15 is `tex\invisible.dtx`, the most a texture that is meant to show
+    // nothing carries; every other such texture is 0 throughout, and the
+    // faintest real glass peaks at 39.
+    bool ShowsNothing(const std::vector<unsigned char>& rgba)
     {
         if (rgba.size() < 4) return false;
-        const unsigned char nRef = (unsigned char)(fRef * 255.0f + 0.5f);
         for (size_t i = 3; i < rgba.size(); i += 4)
-            if (rgba[i] >= nRef) return false;
+            if (rgba[i] > 15) return false;
         return true;
     }
 
@@ -625,6 +635,43 @@ bool LTSpritesEnabled()
 namespace { double g_fSpriteClock = 0.0; }
 void   LTWorldSetSpriteClock(double fSeconds) { g_fSpriteClock = fSeconds > 0.0 ? fSeconds : 0.0; }
 double LTWorldSpriteClock()                   { return g_fSpriteClock; }
+
+// ---- THE "Pan" SURFACE EFFECT -- see ltworldrender.h -------------------- //
+//
+// ⚠️ lithtech.exe's rule (UpdateEffect 0x0042f120, then the texture coordinates
+// again, 0x00421fc0), every frame for every such surface, seen or not:
+//
+//     O(t) = O + P (rate0 t) + Q (rate1 t),   u = (p - O(t)).P, v = (p - O(t)).Q
+//
+// so P and Q, which carry the texel scale, enter SQUARED: T01S02's waterfalls
+// are "Pan 0 2000" on a Q of length 0.128 -- 32.8 texels a second, which is 256
+// units a second down the wall. It is one offset for the whole surface, and it
+// is wrapped here in double precision: unwrapped, a float loses the texel after
+// a while in a level.
+bool LTSurfacePans(const LTWorldSurface& sf)
+{
+    if (sf.m_fPan[0] == 0.0f && sf.m_fPan[1] == 0.0f) return false;
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOSURFPAN") != 0);
+        if (b) { printf("[LT3D] LT_NOSURFPAN=1 -- panning surfaces (water and others) stand still (old)\n"); fflush(stdout); }
+        return b; }();
+    return !s_bOff;
+}
+
+void LTSurfacePan(const LTWorldSurface& sf, int nW, int nH, float* pU, float* pV)
+{
+    double PP = 0.0, PQ = 0.0, QQ = 0.0;
+    for (int k = 0; k < 3; ++k)
+    {
+        PP += (double)sf.m_P[k] * sf.m_P[k];
+        PQ += (double)sf.m_P[k] * sf.m_Q[k];
+        QQ += (double)sf.m_Q[k] * sf.m_Q[k];
+    }
+    const double a = sf.m_fPan[0] * LTWorldSpriteClock();
+    const double b = sf.m_fPan[1] * LTWorldSpriteClock();
+    *pU = (float)fmod(-(PP * a + PQ * b), (double)(nW > 0 ? nW : 1));
+    *pV = (float)fmod(-(PQ * a + QQ * b), (double)(nH > 0 ? nH : 1));
+}
 
 bool LTRotatableSpritesEnabled()
 {
@@ -1337,8 +1384,7 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
                 if (b) { printf("[LT3D] LT_OLDWORLDALPHA=1 -- world textures alpha-tested without an authored alpharef\n"); fflush(stdout); }
                 return b; }();
             if (nRef < 0 && !s_bOld) pC->m_Tex.m_bAlphaTest = false;
-            pC->m_Tex.m_bFullyTransparent =
-                FullyTransparentAt(pC->m_RGBA, pC->m_Tex.m_fAlphaRef);
+            pC->m_Tex.m_bFullyTransparent = ShowsNothing(pC->m_RGBA);
         }
         pC->m_nSurfaceType     = dtx.GetUserFlags();
         pC->m_bValid = pC->m_Tex.m_Width > 0 && pC->m_Tex.m_Height > 0;
@@ -4099,7 +4145,11 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // them from the polygon's own plane (Newell's normal: any winding,
         // any number of corners).
         const bool bEnvTex = pTex->m_pEnvMap && !bTrans && !bMirrorLive && !bMirrorFill;
-        if (bEnvTex && pSink && pSink->DeferEnvPoly(q)) continue;
+        // ⚠️ A PANNING SURFACE (LTSurfacePan) is left out for the same reason.
+        const bool bPan = LTSurfacePans(sf);
+        if ((bEnvTex || bPan) && pSink && pSink->DeferPoly(q)) continue;
+        float fPanU = 0.0f, fPanV = 0.0f;
+        if (bPan) LTSurfacePan(sf, pTex->m_Width >> pTex->m_nUVShift, pTex->m_Height >> pTex->m_nUVShift, &fPanU, &fPanV);
         const bool bEnv = bEnvTex && m_bEnvActive;
         float envN[3] = { 0.0f, 1.0f, 0.0f };
         if (bEnv)
@@ -4167,8 +4217,8 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
                 float d[3] = { pt.m_Pos[0] - sf.m_O[0],
                                pt.m_Pos[1] - sf.m_O[1],
                                pt.m_Pos[2] - sf.m_O[2] };
-                float u  = d[0]*sf.m_P[0] + d[1]*sf.m_P[1] + d[2]*sf.m_P[2];
-                float vv = d[0]*sf.m_Q[0] + d[1]*sf.m_Q[1] + d[2]*sf.m_Q[2];
+                float u  = d[0]*sf.m_P[0] + d[1]*sf.m_P[1] + d[2]*sf.m_P[2] + fPanU;
+                float vv = d[0]*sf.m_Q[0] + d[1]*sf.m_Q[1] + d[2]*sf.m_Q[2] + fPanV;
                 // ⚠️ The U sign moves WITH the mirror: flipping the axis
                 // without flipping U would mirror the text too, which tests
                 // nothing -- the whole point is a readable, oppositely-handed

@@ -108,6 +108,14 @@ bool LTSpritesEnabled();
 void   LTWorldSetSpriteClock(double fSeconds);
 double LTWorldSpriteClock();
 
+// ⚠️ THE "Pan" SURFACE EFFECT: how far the texture has moved by
+// LTWorldSpriteClock(), as an offset to add to the surface's u and v (in
+// texels, before U's sign), wrapped to the texture's nW x nH.
+// LT_NOSURFPAN=1 = every surface still (old; says so).
+struct LTWorldSurface;
+bool   LTSurfacePans(const LTWorldSurface& sf);
+void   LTSurfacePan(const LTWorldSurface& sf, int nW, int nH, float* pU, float* pV);
+
 // Do sprites animate? LT_NOSPRANIM=1 = every sprite on its frame 0 (old):
 // particles, sprite objects, `.spr` surfaces, PolyGrids. Says so.
 bool   LTSpriteAnimEnabled();
@@ -598,10 +606,11 @@ public:
     // The polygon the following triangles belong to (its index in the
     // model) -- the static recorder keeps it for visibility (5ea).
     virtual void BeginPoly(size_t /*q*/) {}
-    // ⚠️ AN ENVIRONMENT-MAPPED POLYGON (5el) -- its coordinates follow the
-    // eye, so the static recorder takes it OUT (returns true and keeps q)
-    // and the frame draws it; every other sink returns false and gets it.
-    virtual bool DeferEnvPoly(size_t /*q*/) { return false; }
+    // ⚠️ A POLYGON WHOSE COORDINATES CHANGE EVERY FRAME -- environment-mapped
+    // (they follow the eye, 5el) or panning (LTSurfacePan) -- so the static
+    // recorder takes it OUT (returns true and keeps q) and the frame draws
+    // it; every other sink returns false and gets it.
+    virtual bool DeferPoly(size_t /*q*/) { return false; }
 };
 
 // ⚠️ LINEAR DEPTH FOG, as the level asks for it (HANDOVER 5bo). Filled by
@@ -1248,10 +1257,10 @@ private:
         std::vector<unsigned int>   m_TriPoly;          // each triangle's polygon (5ea)
         unsigned int                m_nIdxFirst = 0, m_nIdxCount = 0;   // this view's (5ea)
     };
-    // m_EnvPolys: the env-mapped polygons the recorder left out (5el),
-    // drawn every frame from the eye.
+    // m_LivePolys: the polygons the recorder left out (DeferPoly), drawn
+    // every frame: env-mapped (5el) and panning ones.
     struct StaticModel { std::vector<StaticRun> m_Runs; unsigned int m_nTris = 0;
-                         std::vector<int> m_EnvPolys; };
+                         std::vector<int> m_LivePolys; };
     struct StaticWorld
     {
         bool                        m_bValid  = false;

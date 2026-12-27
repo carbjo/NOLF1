@@ -142,10 +142,10 @@ namespace
             ++m_nTris;
         }
         virtual void BeginPoly(size_t q) { m_nPoly = (unsigned int)q; }
-        // ⚠️ An env-mapped polygon is not baked: its coordinates follow the
-        // eye. Kept, and drawn by the frame (5el).
-        virtual bool DeferEnvPoly(size_t q) { m_EnvPolys.push_back((int)q); return true; }
-        std::vector<int> m_EnvPolys;
+        // ⚠️ An env-mapped or panning polygon is not baked: its coordinates
+        // change every frame. Kept, and drawn by the frame (5el).
+        virtual bool DeferPoly(size_t q) { m_LivePolys.push_back((int)q); return true; }
+        std::vector<int> m_LivePolys;
         std::map<const LT3DTexture*, std::vector<LTMetalVert> > m_Runs;
         std::map<const LT3DTexture*, std::vector<unsigned int> > m_RunPoly;   // per triangle (5ea)
         unsigned int m_nPoly = 0;
@@ -584,7 +584,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             DrawModel(rt, I, sm[i], tex, rst, 0, &rec);
             StaticModel& out = m_Static.m_Models[i];
             out.m_nTris = rec.m_nTris;
-            out.m_EnvPolys = rec.m_EnvPolys;
+            out.m_LivePolys = rec.m_LivePolys;
             for (std::map<const LT3DTexture*, std::vector<LTMetalVert> >::iterator it = rec.m_Runs.begin();
                  it != rec.m_Runs.end(); ++it)
             {
@@ -999,14 +999,15 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         // ⚠️ THE ENVIRONMENT-MAPPED POLYGONS (5el) the recorder left out:
         // drawn every frame through DrawModel -- the same surface rules --
         // with their coordinates from the eye, model by model. With the
-        // option off they are ordinary triangles through the same path.
+        // option off they are ordinary triangles through the same path, and
+        // so are the panning ones, which are left out for the same reason.
         const bool bEnvOn = LTEnvMapsEnabled();
         m_bEnvActive = bEnvOn;
         batch.SetEnv(bEnvOn);
         for (size_t i = 0; i < mdl.size() && i < m_Static.m_Models.size(); ++i)
         {
             const StaticModel& sm = m_Static.m_Models[i];
-            if (sm.m_EnvPolys.empty() || IsSkyModel(&mdl[i])) continue;
+            if (sm.m_LivePolys.empty() || IsSkyModel(&mdl[i])) continue;
             if (!Drawable(mdl[i], pXform)) continue;
             { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
             const LTWorldModelHeader& M = mdl[i];
@@ -1027,7 +1028,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
             }
             batch.SetMVP(pM);
-            DrawModel(dummy, pM, M, tex, st, &sm.m_EnvPolys, &batch, kPassOpaque);
+            DrawModel(dummy, pM, M, tex, st, &sm.m_LivePolys, &batch, kPassOpaque);
             batch.Flush(m_MetalTex);
             if (bMoved) LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
         }
