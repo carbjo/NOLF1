@@ -1,0 +1,63 @@
+# Verdicts on audit.py's findings: <id>  <todo|ignore>  <why>
+#
+#   todo    a real gap: the original did something the port does not
+#   ignore  looked at, nothing to do, and here is the reason
+#
+# "nolfsrc" is the decompiled original engine; world.md is its
+# src/modern/render/docs/world.md.
+
+# ---- real gaps: the game plays differently ----
+call:ILTServer::GetHPolyObject      todo  a Breakable you stand on never breaks (PlayerObj.cpp:4269); 133 of them in 22 levels. Read in the code, not tried in the game
+call:ILTServer::FindWorldModelObjectIntersections  todo  a rotating door cannot tell that it would swing into the player (RotatingDoor.cpp:480). Read, not tried
+call:ILTClient::IsDone              todo  the client never learns that a line of dialogue has ended, so its subtitle is not cleared (CharacterFX.cpp:659). Read, not tried
+call:ILTClient::GetLocalClientID    todo  WeaponFX.cpp:283 uses the number without checking the error, so "did the player fire this?" is answered from an unset variable. Read, not tried
+call:ILTClient::GetPointStatus      todo  debris that leaves the level is not stopped (DebrisFX.cpp:487). Read, not tried
+call:ILTClient::SetSoundPosition    todo  sounds that move (vehicles, projectiles) stay where they began; CLTSoundMgr has the code, nothing connects it. Read, not tried
+call:ILTCommon::GetAttachmentTransform  todo  where the helicopter's gunner and searchlight are is never filled in (AIHelicopter.cpp:532). Read, not tried
+call:ILTServer::CastRay             todo  sprites set "flush with world" are not moved onto the surface (ScaleSprite.cpp:408). Read, not tried
+call:ILTClient::GetAttachments      todo  a fading body's weapon and hat do not fade with it (BodyFX.cpp:161). Read, not tried
+call:ILTServer::Random              todo  small: every map light updates on the same frame (ClientLightFX.cpp:569)
+
+# ---- real gaps: the picture ----
+texcmd:detailtex                    todo  detail textures are not drawn on the world. The PC original does, DetailTextures defaults to 1 (world.md E.0, E.4)
+setting:DetailTextures              todo  the switch for them
+surfflag:0x8000                     todo  PANNINGSKY: drifting cloud shadows on the ground (world.md 3.4). Drawn only where WorldProperties turns PanSky on
+call:ILTClient::SetGlobalPanTexture todo  the cloud shadows' texture, see surfflag:0x8000
+call:ILTClient::SetGlobalPanInfo    todo  the cloud shadows' movement, see surfflag:0x8000
+const:GLOBALPAN_SKYSHADOW           todo  see surfflag:0x8000
+surfflag:0x80000                    todo  ADDITIVE: a translucent brush whose first surface has it is added as light (world.md D). Moon flares, neon signs, clouds
+effect:rotate                       todo  smoke in M09S03. What it turns about is not settled by nolfsrc
+effect:warble                       todo  one multiplayer level, RUINS_DM
+
+# ---- nothing to do: the original does not look at it either ----
+surfflag:0x40        ignore  the original's renderer never tests it (world.md E.1.2 lists every bit it does)
+surfflag:0x100       ignore  never tested by the original's renderer (world.md E.1.2)
+surfflag:0x400       ignore  never tested by the original's renderer (world.md E.1.2)
+surfflag:0x800       ignore  never tested by the original's renderer (world.md E.1.2)
+surfflag:0x1000      ignore  never tested by the original's renderer (world.md E.1.2)
+surfflag:0x4000      ignore  never tested by the original's renderer (world.md E.1.2)
+surfflag:0x100000    ignore  never tested by the original's renderer (world.md E.1.2)
+surfflag:0x400000    ignore  never tested by the original's renderer (world.md E.1.2)
+texcmd:colorkey      ignore  honoured only with AlphaTest 0, and it defaults to 1 (world.md 665, 2642)
+effect:u             ignore  the original knows five effects (Pan, Rotate, Warble, Portal, Mirror) and this is none of them
+effect:rotate_       ignore  "Rotate " with a space at the end: the original compares the whole name, so it never matched
+
+# ---- nothing to do: the port does it another way ----
+surfflag:0x80        ignore  LIGHTMAP: the port goes by whether the polygon has a lightmap
+call:ILTServer::SetSkyDef        ignore  the port reads the sky from the level file (SkyPointer, ltworldrender.cpp)
+call:ILTServer::AddObjectToSky   ignore  the port reads the sky from the level file (SkyPointer, ltworldrender.cpp)
+call:ILTClientPhysics::MovePushObjects    ignore  riding lifts is done by LTScene_CarryOnMovers (ltscene.cpp)
+call:ILTClientPhysics::RotatePushObjects  ignore  riding lifts is done by LTScene_CarryOnMovers (ltscene.cpp)
+call:ILTServer::SetNetFlags      ignore  network traffic only; client and server share one process here
+const:NETFLAG_ANIMUNGUARANTEED   ignore  network traffic only
+const:NETFLAG_POSUNGUARANTEED    ignore  network traffic only
+const:NETFLAG_ROTUNGUARANTEED    ignore  network traffic only
+call:ILTServer::SendToServerApp  ignore  messages for the dedicated server's window
+call:ILTServer::CacheFile        ignore  loads files early, changes nothing else
+win32:ClipCursor     ignore  the window and the mouse belong to ltwindow.mm
+win32:GetWindowRect  ignore  the window and the mouse belong to ltwindow.mm
+win32:SetWindowLongA ignore  the window and the mouse belong to ltwindow.mm
+win32:SetWindowPos   ignore  the window and the mouse belong to ltwindow.mm
+texcmd:alpharef96    ignore  "AlphaRef96" without the space: GetAlphaRef (ltdtx.cpp) finds the number anyway
+texcmd:alpharaf      ignore  a typing error in one shipped texture
+class:DestructableRotatingDoor  ignore  no such class in the game's source or in nolfsrc; one door in M05S01

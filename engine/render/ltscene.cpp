@@ -25,6 +25,7 @@
 #include "ltworldcollide.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
+#include "ltserverhost.h"      // a new session is not paused
 #include "ltclock.h"
 #include "ltfilemgr.h"
 #include "ltnullrender.h"
@@ -4349,6 +4350,7 @@ static LTRESULT SC_StartGame(StartGameRequest* pRequest)
 
     LTSession_SetGameMode(pRequest->m_Type);
     LTSession_SetConnected(true);
+    LTServerHost_NewSession();
     return LT_OK;
 }
 

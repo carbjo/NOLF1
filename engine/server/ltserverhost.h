@@ -99,6 +99,14 @@ unsigned int    LTServerHost_ObjectsUpdated();
 unsigned int    LTServerHost_MessagesHandled();
 float           LTServerHost_Time();
 
+// ⚠️ HAS THE GAME PAUSED THE SERVER (SS_PAUSED -- a menu, the pause key, a
+// message box)? While it has, the clock and the objects stand still.
+bool            LTServerHost_IsPaused();
+
+// The client started a new session (ILTClient::StartGame). The original makes
+// a new server for one, and a new server is not paused.
+void            LTServerHost_NewSession();
+
 // ⚠️ DID THE GAME JUST START A WORLD? True exactly ONCE after the game's own
 // RunWorld, then false again. The host uses it to do the CLIENT half of
 // entering a world -- add the client, make its player object, call

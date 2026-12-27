@@ -4671,6 +4671,34 @@ namespace
     // gets a frame rather than zero.
     float g_fServerFrameTime = 1.0f / 60.0f;
 
+    // ⚠️ THE GAME'S PAUSE. The menus, the pause key and the message boxes send
+    // MID_GAME_PAUSE, and CGameServerShell::PauseGame answers by setting
+    // SS_PAUSED here. Both calls were stubs, so nothing ever stopped: guards
+    // walked and shot behind the open menu. As lithtech.exe has it (nolfsrc
+    // smgr.cpp, si_SetServerFlags): SS_PAUSED is the only flag the game can
+    // set, and what it does is in LTServerHost_Update.
+    // LT_NOPAUSE=1 = the server ignores it (old, says so).
+    uint32 g_nServerFlags = 0;
+
+    uint32 LTHost_GetServerFlags()
+    {
+        LTIMPL("ILTServer::GetServerFlags");
+        return g_nServerFlags;
+    }
+
+    uint32 LTHost_SetServerFlags(uint32 flags)
+    {
+        LTIMPL("ILTServer::SetServerFlags");
+        const uint32 nOld = g_nServerFlags;
+        g_nServerFlags = flags & SS_PAUSED;
+        if (g_nServerFlags != nOld)
+        {
+            printf("[SERVER] t=%.3f  %s\n", g_fServerTime, (g_nServerFlags & SS_PAUSED) ? "PAUSED" : "running again");
+            fflush(stdout);
+        }
+        return g_nServerFlags;
+    }
+
     void LTHost_SetNextUpdate(HOBJECT h, LTFLOAT fNext)
     {
         SRec* p = CLTServerObjects::FromHandle(h);
@@ -5476,6 +5504,9 @@ namespace
             GetSoundDuration = LTHost_ServerSoundDuration;
             KillSound        = LTHost_ServerKillSound;
             KillSoundLoop    = LTHost_ServerKillSoundLoop;
+
+            GetServerFlags   = LTHost_GetServerFlags;
+            SetServerFlags   = LTHost_SetServerFlags;
 
             SetGameConVar    = LTHost_SetGameConVar;
             GetGameConVar    = LTHost_GetGameConVar;
@@ -7221,6 +7252,17 @@ void LTServerHost_TouchPass()
     }
 }
 
+bool LTServerHost_IsPaused()
+{
+    static const bool s_bOff = []() {
+        const bool b = (getenv("LT_NOPAUSE") != 0);
+        if (b) { printf("[SERVER] LT_NOPAUSE=1 -- the level goes on behind the menu (old)\n"); fflush(stdout); }
+        return b; }();
+    return !s_bOff && (g_nServerFlags & SS_PAUSED) != 0;
+}
+
+void LTServerHost_NewSession() { g_nServerFlags = 0; }
+
 void LTServerHost_Update(float fElapsed)
 {
     if (!g_pShell) return;
@@ -7239,6 +7281,26 @@ void LTServerHost_Update(float fElapsed)
     //      that opens a door that fires another trigger completes inside this
     //      one call -- the queue is drained until empty, not once.
     g_nMsgIn = LTMessage_PumpServer();
+
+    // ⚠️ PAUSED: MESSAGES STILL ARRIVE, AND NOTHING ELSE HAPPENS. The original
+    // (nolfsrc smgr.cpp, CServerMgr::Update) reads its packets first and only
+    // then looks at SS_PAUSED; the clock, the objects and the game's own
+    // Update wait. Arriving messages are what saves, loads and unpauses from
+    // the menu, and a load changes the objects, so what follows FROM the
+    // objects is still kept in step with them. LTServerBrush_Update is not
+    // optional: its list of brushes that moved "this frame" would otherwise
+    // stay as it was, and a lift would go on carrying the player.
+    if (LTServerHost_IsPaused())
+    {
+        g_nLastUpdated = 0;
+        LTHost_UpdateFreeAttachments();
+        LTServerBrush_Update();
+        g_nMsgIn += LTMessage_PumpServer();
+        g_Objects.SweepDead();
+        LTHost_ForgetFreedAttachments();
+        g_nLastStep = LTStub_Count() - n0;
+        return;
+    }
 
     g_fServerFrameTime = (fElapsed > 0.0f) ? fElapsed : (1.0f / 60.0f);
     g_fServerTime += fElapsed;
