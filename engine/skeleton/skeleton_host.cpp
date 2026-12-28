@@ -492,8 +492,28 @@ static LTRESULT LTHost_ClientPolyTextureFlags(HPOLY hPoly, uint32* pFlags)
 // filter then refuses it, it is excluded and the ray goes again. An object
 // the client cannot represent at all keeps the old answer.
 // LT_CLIENTRAYWORLD=1 = the old rule (says so).
+//
+// ⚠️ AND A BRUSH THE PLAYER CAN USE IS ONE OF THOSE OBJECTS (2026-12-28). The
+// client refuses a copy of a world model unless an effect needs it, so a
+// Switch or Door made of brushes had none: the game's filter was asked about
+// the server handle, read no flags, turned it away, and the hit came back as
+// the wall. T01S03's bombs (`charge1`-`charge4`, Switch) could be used but the
+// activate crosshair never lit on them. Only brushes with USRFLG_CAN_ACTIVATE
+// get a copy here; every other brush keeps the old answer. The copy draws
+// nothing. LT_NOBRUSHACTIVATE=1 = none for a ray (old; says so).
 namespace
 {
+    bool LTHost_IsUsableBrush(void* hServer)
+    {
+        static const bool s_bOff = []() {
+            const bool b = getenv("LT_NOBRUSHACTIVATE") != 0;
+            if (b) { printf("[CLIENT] LT_NOBRUSHACTIVATE=1 -- no activate crosshair on brush switches and doors (old)\n"); fflush(stdout); }
+            return b; }();
+        unsigned int nType = 0, nUser = 0;
+        return !s_bOff && LTServerHost_GetObjectState(hServer, &nType, 0, 0, 0, &nUser, 0)
+            && nType == OT_WORLDMODEL && (nUser & (1u << 21)) != 0;     // USRFLG_CAN_ACTIVATE
+    }
+
     struct ClientRayCtx
     {
         ObjectFilterFn          m_fnObj;
@@ -590,7 +610,7 @@ static LTBOOL LTHost_ClientIntersectSegment(IntersectQuery* pQuery,
             if (!hClientHit)
             {
                 // First sight: the mirror the client would have had all along.
-                hClientHit = LTReplicate_Ensure(hHit);
+                hClientHit = LTReplicate_Ensure(hHit, LTHost_IsUsableBrush(hHit));
                 // The game's filter decides on what it can see -- the mirror,
                 // or (an object the client cannot represent) the old answer.
                 void* hAsk = hClientHit ? hClientHit : hHit;
