@@ -99,8 +99,10 @@ void LTReplicate_SetHooks(const LTReplicateHooks* pHooks);
 //
 // ⚠️ bForEffect: an effect is attached to this object, so the client needs a
 // handle to it even when it is a WORLD MODEL -- the sun and moon flares are
-// (LensFlareFX.cpp). Asked for any other reason a world model still has no
-// mirror, and a client ray that hits a door still reports the world.
+// (LensFlareFX.cpp). A client ray asks the same way for a brush the player can
+// use (a Switch, a Door -- skeleton_host.cpp LTHost_IsUsableBrush). Asked for
+// any other reason a world model still has no mirror, and a client ray that
+// hits one still reports the world.
 void* LTReplicate_Ensure(void* hServer, bool bForEffect = false);
 
 // The mirror for hServer, or null. Never creates.
